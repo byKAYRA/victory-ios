@@ -1,9 +1,15 @@
-//! Phase 3 iOS HLE foundation:
+//! Phase 3/4 iOS HLE foundation:
 //! - Xbox virtual drive path translation (`G:\`, `T:\`, `D:\`) to iOS app sandbox
-//! - Hardware-accelerated LZFSE / LZ4 block decompression via Apple's
-//!   built-in `libcompression` (`Compression.framework`) for shrunk RPF/TTPF assets
+//! - Hardware-accelerated LZFSE / ZLIB / LZ4 block decompression via Apple's
+//!   built-in `libcompression` (`Compression.framework`)
+//! - Random-access `.vvfs` chunk reader (`VVFS0001`, matches `tools/pack_vfs.py`)
 
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+
+pub const VVFS_MAGIC: &[u8; 8] = b"VVFS0001";
+pub const VVFS_ALGO_ZLIB: u32 = 1;
 
 /// Translates Xbox/Windows title paths (`G:\...`, `T:\...`, `D:\...`) to the
 /// iOS app's `Documents/` game & save directories.
@@ -30,6 +36,117 @@ pub fn translate_title_path(
         }
     }
     out
+}
+
+#[derive(Clone, Copy)]
+struct VvfsChunk {
+    offset: u64,
+    comp_size: u32,
+    raw_size: u32,
+}
+
+/// Random-access reader for `.vvfs` compressed game files created by `tools/pack_vfs.py`.
+pub struct VvfsFile {
+    file: File,
+    pub chunk_size: u32,
+    pub algo: u32,
+    pub orig_size: u64,
+    chunks: Vec<VvfsChunk>,
+}
+
+impl VvfsFile {
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        let mut file = File::open(path)?;
+        let mut hdr = [0u8; 32];
+        file.read_exact(&mut hdr)?;
+        if &hdr[0..8] != VVFS_MAGIC {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid VVFS magic",
+            ));
+        }
+        let chunk_size = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
+        let algo = u32::from_le_bytes(hdr[12..16].try_into().unwrap());
+        let orig_size = u64::from_le_bytes(hdr[16..24].try_into().unwrap());
+        let num_chunks = u64::from_le_bytes(hdr[24..32].try_into().unwrap()) as usize;
+
+        let mut raw_idx = vec![0u8; num_chunks * 16];
+        file.read_exact(&mut raw_idx)?;
+        let mut chunks = Vec::with_capacity(num_chunks);
+        for i in 0..num_chunks {
+            let b = &raw_idx[i * 16..(i + 1) * 16];
+            chunks.push(VvfsChunk {
+                offset: u64::from_le_bytes(b[0..8].try_into().unwrap()),
+                comp_size: u32::from_le_bytes(b[8..12].try_into().unwrap()),
+                raw_size: u32::from_le_bytes(b[12..16].try_into().unwrap()),
+            });
+        }
+
+        Ok(Self {
+            file,
+            chunk_size,
+            algo,
+            orig_size,
+            chunks,
+        })
+    }
+
+    /// Reads `out.len()` bytes starting at uncompressed byte `offset`.
+    pub fn read_at(&mut self, offset: u64, out: &mut [u8]) -> std::io::Result<usize> {
+        if offset >= self.orig_size || out.is_empty() || self.chunk_size == 0 {
+            return Ok(0);
+        }
+        let to_read = out.len().min((self.orig_size - offset) as usize);
+        let mut written = 0usize;
+        let cs = u64::from(self.chunk_size);
+
+        while written < to_read {
+            let cur = offset + written as u64;
+            let idx = (cur / cs) as usize;
+            let in_chunk = (cur % cs) as usize;
+            let Some(&entry) = self.chunks.get(idx) else {
+                break;
+            };
+            let mut blob = vec![0u8; entry.comp_size as usize];
+            self.file.seek(SeekFrom::Start(entry.offset))?;
+            self.file.read_exact(&mut blob)?;
+
+            let decoded = if entry.comp_size == entry.raw_size {
+                blob
+            } else {
+                // Python zlib.compress emits a 2-byte zlib header + raw deflate stream + 4-byte adler32.
+                // Apple libcompression's COMPRESSION_ZLIB decodes raw deflate streams directly.
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                {
+                    let deflate = if self.algo == VVFS_ALGO_ZLIB && blob.len() > 6 {
+                        &blob[2..blob.len() - 4]
+                    } else {
+                        &blob[..]
+                    };
+                    compression::decompress(deflate, entry.raw_size as usize, compression::Algorithm::Zlib)
+                        .ok_or_else(|| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "libcompression zlib decode failed",
+                            )
+                        })?
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "zlib decode requires Apple libcompression",
+                    ));
+                }
+            };
+
+            let avail = decoded.len().saturating_sub(in_chunk);
+            let n = avail.min(to_read - written);
+            out[written..written + n].copy_from_slice(&decoded[in_chunk..in_chunk + n]);
+            written += n;
+        }
+        Ok(written)
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -67,10 +184,8 @@ mod compression {
         ) -> usize;
     }
 
-    /// Compresses `src` with Apple's hardware-accelerated `LZFSE` / `LZ4` codec.
     pub fn compress(src: &[u8], algo: Algorithm) -> Option<Vec<u8>> {
         let mut dst = vec![0u8; src.len().saturating_add(4096)];
-        // SAFETY: valid buffers passed to libcompression.
         let written = unsafe {
             compression_encode_buffer(
                 dst.as_mut_ptr(),
@@ -88,10 +203,8 @@ mod compression {
         Some(dst)
     }
 
-    /// Decompresses `src` into a buffer of `expected_len` bytes.
     pub fn decompress(src: &[u8], expected_len: usize, algo: Algorithm) -> Option<Vec<u8>> {
         let mut dst = vec![0u8; expected_len];
-        // SAFETY: valid buffers passed to libcompression.
         let written = unsafe {
             compression_decode_buffer(
                 dst.as_mut_ptr(),

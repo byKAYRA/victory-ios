@@ -9,11 +9,16 @@ final class MetalHostView: UIView {
 
 final class ViewController: UIViewController, UIDocumentPickerDelegate {
     private let metalView = MetalHostView()
+    private let splashView = UIImageView()
+    private let hudContainer = UIView()
     private let label = UILabel()
     private let inspectButton = UIButton(type: .system)
+    private let splashButton = UIButton(type: .system)
+    private let toggleHudButton = UIButton(type: .system)
+    private var pickingSplash = false
     private var baseText = ""
     private var memHostText = "\n  MemoryHost XPC: probing..."
-    private var peText = "\n  PE Inspector: Tap button to pick .exe/.dll"
+    private var peText = "\n  PE / Splash: drop game files in Files -> VictoryiOS"
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -24,36 +29,90 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         metalView.metalLayer.contentsScale = UIScreen.main.scale
         view.addSubview(metalView)
 
+        splashView.frame = view.bounds
+        splashView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        splashView.contentMode = .scaleAspectFit
+        splashView.backgroundColor = .clear
+        view.addSubview(splashView)
+
+        hudContainer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(hudContainer)
+
         label.numberOfLines = 0
-        label.font = UIFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
+        label.font = UIFont.monospacedSystemFont(ofSize: 11.2, weight: .medium)
         label.textColor = .white
         label.backgroundColor = UIColor.black.withAlphaComponent(0.75)
         label.layer.cornerRadius = 12
         label.layer.masksToBounds = true
         label.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(label)
+        hudContainer.addSubview(label)
 
-        inspectButton.setTitle("Inspect PE (.exe / .dll) from Files", for: .normal)
-        inspectButton.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
-        inspectButton.backgroundColor = UIColor.systemBlue
-        inspectButton.setTitleColor(.white, for: .normal)
-        inspectButton.layer.cornerRadius = 10
-        inspectButton.translatesAutoresizingMaskIntoConstraints = false
-        inspectButton.addTarget(self, action: #selector(pickPeFile), for: .touchUpInside)
-        view.addSubview(inspectButton)
+        configureButton(inspectButton, title: "Inspect PE / .vvfs", color: .systemBlue, action: #selector(pickPeFile))
+        configureButton(splashButton, title: "Load Splash (xbs_splash.png)", color: .systemIndigo, action: #selector(pickSplash))
+        configureButton(toggleHudButton, title: "HUD", color: UIColor.darkGray.withAlphaComponent(0.85), action: #selector(toggleHud))
+        view.addSubview(toggleHudButton)
+        hudContainer.addSubview(inspectButton)
+        hudContainer.addSubview(splashButton)
 
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
-            label.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
-            label.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
+            hudContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            hudContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            hudContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            hudContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
 
-            inspectButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
-            inspectButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
-            inspectButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
-            inspectButton.heightAnchor.constraint(equalToConstant: 46),
+            label.leadingAnchor.constraint(equalTo: hudContainer.leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: hudContainer.trailingAnchor, constant: -14),
+            label.topAnchor.constraint(equalTo: hudContainer.topAnchor, constant: 14),
+
+            inspectButton.leadingAnchor.constraint(equalTo: hudContainer.leadingAnchor, constant: 14),
+            inspectButton.trailingAnchor.constraint(equalTo: hudContainer.centerXAnchor, constant: -6),
+            inspectButton.bottomAnchor.constraint(equalTo: hudContainer.bottomAnchor, constant: -16),
+            inspectButton.heightAnchor.constraint(equalToConstant: 44),
+
+            splashButton.leadingAnchor.constraint(equalTo: hudContainer.centerXAnchor, constant: 6),
+            splashButton.trailingAnchor.constraint(equalTo: hudContainer.trailingAnchor, constant: -14),
+            splashButton.bottomAnchor.constraint(equalTo: hudContainer.bottomAnchor, constant: -16),
+            splashButton.heightAnchor.constraint(equalToConstant: 44),
+
+            toggleHudButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            toggleHudButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
+            toggleHudButton.widthAnchor.constraint(equalToConstant: 56),
+            toggleHudButton.heightAnchor.constraint(equalToConstant: 30),
         ])
 
+        tryAutoLoadSplash()
         runDiagnostics()
+    }
+
+    private func configureButton(_ btn: UIButton, title: String, color: UIColor, action: Selector) {
+        btn.setTitle(title, for: .normal)
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        btn.backgroundColor = color
+        btn.setTitleColor(.white, for: .normal)
+        btn.layer.cornerRadius = 10
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    @objc private func toggleHud() {
+        hudContainer.isHidden.toggle()
+    }
+
+    private func tryAutoLoadSplash() {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let candidates = [
+            docs.appendingPathComponent("xbs_splash.png"),
+            docs.appendingPathComponent("Game/xbs_splash.png"),
+            docs.appendingPathComponent("GTA6.Xbox.v1.0.2.1/xbs_splash.png"),
+        ]
+        for url in candidates where fm.fileExists(atPath: url.path) {
+            if let img = UIImage(contentsOfFile: url.path) {
+                splashView.image = img
+                peText = "\n  Splash loaded: \(url.lastPathComponent)"
+                break
+            }
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -81,7 +140,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         }
 
         baseText = """
-          Victory-iOS (Phase 3 Foundation)
+          Victory-iOS (Phase 3/4 Bring-Up)
           -----------------------------------
           GPU: \(devName)
           Metal / Mesh Shaders: \(probe.metal_ok) / \(probe.supports_mesh_shaders)
@@ -111,7 +170,16 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     @objc private func pickPeFile() {
+        pickingSplash = false
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .item], asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        present(picker, animated: true)
+    }
+
+    @objc private func pickSplash() {
+        pickingSplash = true
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image, .png], asCopy: true)
         picker.delegate = self
         picker.allowsMultipleSelection = false
         present(picker, animated: true)
@@ -119,6 +187,15 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
+        if pickingSplash {
+            if let img = UIImage(contentsOfFile: url.path) {
+                splashView.image = img
+                peText = "\n  Splash loaded: \(url.lastPathComponent)"
+                hudContainer.isHidden = true
+            }
+            refreshLabel()
+            return
+        }
         let res = url.path.withCString { victory_ios_inspect_pe($0) }
         let summary = withUnsafePointer(to: res.summary) {
             $0.withMemoryRebound(to: CChar.self, capacity: 256) { String(cString: $0) }
