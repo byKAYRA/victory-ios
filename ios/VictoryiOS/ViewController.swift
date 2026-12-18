@@ -14,6 +14,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     private let label = UILabel()
     private let inspectButton = UIButton(type: .system)
     private let splashButton = UIButton(type: .system)
+    private let bootButton = UIButton(type: .system)
     private let toggleHudButton = UIButton(type: .system)
     private var pickingSplash = false
     private var baseText = ""
@@ -49,10 +50,12 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 
         configureButton(inspectButton, title: "Inspect PE / .vvfs", color: .systemBlue, action: #selector(pickPeFile))
         configureButton(splashButton, title: "Load Splash (xbs_splash.png)", color: .systemIndigo, action: #selector(pickSplash))
+        configureButton(bootButton, title: "Boot GTA 6 (FEXCore + Metal)", color: .systemGreen, action: #selector(bootGame))
         configureButton(toggleHudButton, title: "HUD", color: UIColor.darkGray.withAlphaComponent(0.85), action: #selector(toggleHud))
         view.addSubview(toggleHudButton)
         hudContainer.addSubview(inspectButton)
         hudContainer.addSubview(splashButton)
+        hudContainer.addSubview(bootButton)
 
         NSLayoutConstraint.activate([
             hudContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
@@ -73,6 +76,11 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             splashButton.trailingAnchor.constraint(equalTo: hudContainer.trailingAnchor, constant: -14),
             splashButton.bottomAnchor.constraint(equalTo: hudContainer.bottomAnchor, constant: -16),
             splashButton.heightAnchor.constraint(equalToConstant: 44),
+
+            bootButton.leadingAnchor.constraint(equalTo: hudContainer.leadingAnchor, constant: 14),
+            bootButton.trailingAnchor.constraint(equalTo: hudContainer.trailingAnchor, constant: -14),
+            bootButton.bottomAnchor.constraint(equalTo: inspectButton.topAnchor, constant: -10),
+            bootButton.heightAnchor.constraint(equalToConstant: 48),
 
             toggleHudButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
             toggleHudButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
@@ -96,6 +104,60 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 
     @objc private func toggleHud() {
         hudContainer.isHidden.toggle()
+    }
+
+    @objc private func bootGame() {
+        bootButton.isEnabled = false
+        let jitReady = jit_check_debugged()
+        peText = "\n  JIT (CS_DEBUGGED): \(jitReady)\n  Preparing Documents/game..."
+        refreshLabel()
+
+        let layerPtr = Unmanaged.passUnretained(metalView.metalLayer).toOpaque()
+        DispatchQueue.global(qos: .userInitiated).async {
+            jit_arm_trap_fallback()
+            let fm = FileManager.default
+            guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+            let gameDir = docs.appendingPathComponent("game", isDirectory: true)
+            let runDir = docs.appendingPathComponent("run", isDirectory: true)
+            try? fm.createDirectory(at: gameDir, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: runDir, withIntermediateDirectories: true)
+
+            if let items = try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil) {
+                let vvfsFiles = items.filter { $0.pathExtension.lowercased() == "vvfs" }
+                for (idx, srcUrl) in vvfsFiles.enumerated() {
+                    let rawName = srcUrl.deletingPathExtension().lastPathComponent
+                    let dstUrl = gameDir.appendingPathComponent(rawName)
+                    if !fm.fileExists(atPath: dstUrl.path) {
+                        DispatchQueue.main.async {
+                            self.peText = "\n  Unpacking (\(idx + 1)/\(vvfsFiles.count)): \(rawName)"
+                            self.refreshLabel()
+                        }
+                        _ = victory_ios_unpack_vvfs(srcUrl.path, dstUrl.path)
+                    }
+                }
+            }
+
+            let exeUrl = gameDir.appendingPathComponent("game_scarlett_master.exe")
+            guard fm.fileExists(atPath: exeUrl.path) else {
+                DispatchQueue.main.async {
+                    self.peText = "\n  Missing game_scarlett_master.exe(.vvfs) in Files -> VictoryiOS"
+                    self.bootButton.isEnabled = true
+                    self.refreshLabel()
+                }
+                return
+            }
+
+            DispatchQueue.main.async {
+                self.peText = "\n  Booting game_scarlett_master.exe (JIT=\(jitReady))..."
+                self.refreshLabel()
+            }
+            let rc = gta6rt_ios_launch(exeUrl.path, gameDir.path, runDir.path, layerPtr)
+            DispatchQueue.main.async {
+                self.peText = "\n  Engine exited with code \(rc)"
+                self.bootButton.isEnabled = true
+                self.refreshLabel()
+            }
+        }
     }
 
     private func tryAutoLoadSplash() {

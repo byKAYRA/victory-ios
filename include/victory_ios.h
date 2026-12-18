@@ -51,6 +51,18 @@ VictoryPeSummary victory_ios_inspect_pe(const char *path);
 /// Presents a single Metal clear frame onto the given CAMetalLayer pointer.
 bool victory_ios_render_layer(void *ca_metal_layer);
 
+/// Unpacks a VVFS0001 compressed file (`*.vvfs`) into a raw file for the engine.
+bool victory_ios_unpack_vvfs(const char *src_vvfs, const char *dst_raw);
+
+/// Checks if CS_DEBUGGED is set (StikDebug JIT enabled).
+bool jit_check_debugged(void);
+
+/// Arms SIGTRAP fallback so unanswered BRK #0xf00d returns 0 instead of crashing.
+void jit_arm_trap_fallback(void);
+
+/// Launches game_scarlett_master.exe on iOS via FEXCore + D3D12-on-Metal.
+int gta6rt_ios_launch(const char *exe_path, const char *package_dir, const char *run_dir, void *metal_layer);
+
 #ifdef __cplusplus
 }
 #endif

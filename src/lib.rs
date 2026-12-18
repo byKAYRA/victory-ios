@@ -450,3 +450,43 @@ pub extern "C" fn victory_ios_render_layer(ca_metal_layer: *mut c_void) -> bool 
         false
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn victory_ios_unpack_vvfs(src_vvfs: *const c_char, dst_raw: *const c_char) -> bool {
+    use std::io::Write;
+    if src_vvfs.is_null() || dst_raw.is_null() {
+        return false;
+    }
+    let Ok(src_s) = unsafe { CStr::from_ptr(src_vvfs) }.to_str() else {
+        return false;
+    };
+    let Ok(dst_s) = unsafe { CStr::from_ptr(dst_raw) }.to_str() else {
+        return false;
+    };
+    let Ok(mut vfs) = victory_hle_ios::VvfsFile::open(src_s) else {
+        return false;
+    };
+    let dst_path = std::path::Path::new(dst_s);
+    if let Some(parent) = dst_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(mut out) = std::fs::File::create(dst_path) else {
+        return false;
+    };
+    let mut buf = vec![0u8; 65536];
+    let mut offset = 0u64;
+    let total = vfs.raw_size();
+    while offset < total {
+        let Ok(n) = vfs.read_at(offset, &mut buf) else {
+            return false;
+        };
+        if n == 0 {
+            break;
+        }
+        if out.write_all(&buf[..n]).is_err() {
+            return false;
+        }
+        offset += n as u64;
+    }
+    out.flush().is_ok()
+}

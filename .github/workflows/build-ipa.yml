@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   build-ipa:
-    runs-on: macos-13
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -22,6 +22,24 @@ jobs:
 
       - name: Build Rust core (aarch64-apple-ios)
         run: cargo build --release --target aarch64-apple-ios
+
+      - name: Build FEXCore + Mandy-MacOS iOS engine
+        run: |
+          which cmake || brew install cmake
+          which ninja || brew install ninja
+          IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          cmake -S engine -B build/engine-ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+            -DCMAKE_OSX_SYSROOT="$IOS_SDK" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGTA6RT_FEX_JOBS=3
+          cmake --build build/engine-ios --target gta6rt_ios_host -j 4
+          mkdir -p build/engine-libs
+          find build/engine-ios -name '*.a' -exec cp -f {} build/engine-libs/ \;
+          ls -lh build/engine-libs/
 
       - name: Ensure XcodeGen is installed
         run: which xcodegen || brew install xcodegen

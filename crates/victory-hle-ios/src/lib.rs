@@ -107,6 +107,14 @@ impl VvfsFile {
             let Some(&entry) = self.chunks.get(idx) else {
                 break;
             };
+            if entry.comp_size == 0 {
+                let avail = (entry.raw_size as usize).saturating_sub(in_chunk);
+                let n = avail.min(to_read - written);
+                out[written..written + n].fill(0);
+                written += n;
+                continue;
+            }
+
             let mut blob = vec![0u8; entry.comp_size as usize];
             self.file.seek(SeekFrom::Start(entry.offset))?;
             self.file.read_exact(&mut blob)?;

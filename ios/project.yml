@@ -35,10 +35,37 @@ targets:
         LIBRARY_SEARCH_PATHS:
           - "$(inherited)"
           - "$(SRCROOT)/../target/aarch64-apple-ios/release"
+          - "$(SRCROOT)/../build/engine-libs"
         OTHER_LDFLAGS:
           - "$(inherited)"
           - "-lvictory_ios_core"
           - "-lcompression"
+          - "-lc++"
+          - "-Wl,-force_load,$(SRCROOT)/../build/engine-libs/libgta6rt_shims_core.a"
+          - "-Wl,-force_load,$(SRCROOT)/../build/engine-libs/libgta6rt_shims_gdk.a"
+          - "-Wl,-force_load,$(SRCROOT)/../build/engine-libs/libgta6rt_d3d12_metal.a"
+          - "-lgta6rt_ios_host"
+          - "-lgta6rt_metal"
+          - "-lgta6rt_shaderc_msl"
+          - "-lgta6rt_media"
+          - "-lgta6rt_audio_out"
+          - "-lgta6rt_xma"
+          - "-lgta6rt_xma_decoder"
+          - "-lgta6rt_loader"
+          - "-lgta6rt_seh"
+          - "-lgta6rt_isa"
+          - "-lgta6rt_os"
+          - "-lgta6rt_portable"
+          - "-lgta6rt_wincompat"
+          - "-lgta6rt_ios_jit"
+          - "-lgta6rt_hud"
+          - "-lFEXCore"
+          - "-lFEXCore_Base"
+          - "-lJemallocDummy"
+          - "-lfmt"
+          - "-lxxhash"
+          - "-lsoftfloat_3e"
+          - "-lcephes_128bit"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
@@ -50,3 +77,10 @@ targets:
       - sdk: UIKit.framework
       - sdk: Foundation.framework
       - sdk: UniformTypeIdentifiers.framework
+      - sdk: ImageIO.framework
+      - sdk: CoreGraphics.framework
+      - sdk: GameController.framework
+      - sdk: CoreHaptics.framework
+      - sdk: AVFoundation.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreAudio.framework
