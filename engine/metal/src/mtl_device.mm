@@ -450,14 +450,20 @@ void MetalDevice::probe_caps() {
     caps_.family_apple8 = [device_ supportsFamily:MTLGPUFamilyApple8];
     caps_.family_apple9 = [device_ supportsFamily:MTLGPUFamilyApple9];
     caps_.family_metal3 = [device_ supportsFamily:MTLGPUFamilyMetal3];
+#if !TARGET_OS_IPHONE
     if (@available(macOS 26.0, *)) caps_.family_metal4 = [device_ supportsFamily:MTLGPUFamilyMetal4];
+#endif
     caps_.unified_memory = device_.hasUnifiedMemory;
     caps_.barycentrics = device_.supportsShaderBarycentricCoordinates;
+#if !TARGET_OS_IPHONE
     if (@available(macOS 15.0, *)) caps_.placement_sparse = device_.supportsPlacementSparse;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     caps_.d24s8 = device_.depth24Stencil8PixelFormatSupported;
 #pragma clang diagnostic pop
+#else
+    caps_.d24s8 = false;
+#endif
     caps_.mesh_shaders = caps_.family_apple7 || caps_.family_metal3;
     caps_.max_buffer_length = device_.maxBufferLength;
     caps_.max_threadgroup_memory = std::uint32_t(device_.maxThreadgroupMemoryLength);
@@ -678,6 +684,7 @@ std::unique_ptr<gpu::Heap> MetalDevice::create_heap(const HeapDesc& desc) {
 std::unique_ptr<gpu::Buffer> MetalDevice::create_buffer(const BufferDesc& desc) {
     if (!desc.size) return nullptr;
     if (desc.va_only) {
+#if !TARGET_OS_IPHONE
         id<MTLBuffer> b = nil;
         if (@available(macOS 26.0, *))
             b = [device_ newBufferWithLength:(desc.size + 0x3fff) & ~std::uint64_t(0x3fff)
@@ -688,6 +695,9 @@ std::unique_ptr<gpu::Buffer> MetalDevice::create_buffer(const BufferDesc& desc) 
         // A GPU-VA hold: its users read host_gpu_address alone, so it takes no console VA (wired-b's holds took
         // 115 GiB of the 64 GiB space, and every buffer made after that had none).
         return std::make_unique<MetalBuffer>(this, b, 0, desc.size, false, true, MemoryCategory::buffer, false);
+#else
+        return nullptr;
+#endif
     }
     id<MTLBuffer> b = [device_ newBufferWithLength:desc.size options:storage_options(desc.memory)];
     if (!b) return nullptr;
