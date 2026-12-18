@@ -1,0 +1,7 @@
+target/
+build/
+dist/
+*.ipa
+*.xcarchive
+*.xcodeproj/
+.DS_Store

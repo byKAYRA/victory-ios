@@ -1,0 +1,32 @@
+name: VictoryiOS
+options:
+  bundleIdPrefix: com.kayra
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  VictoryiOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: VictoryiOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kayra.victoryios
+        INFOPLIST_FILE: VictoryiOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: VictoryiOS/VictoryiOS.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: ../include/victory_ios.h
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/../target/aarch64-apple-ios/release"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lvictory_ios_core"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_BITCODE: "NO"
+    dependencies:
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
