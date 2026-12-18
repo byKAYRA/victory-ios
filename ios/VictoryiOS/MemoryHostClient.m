@@ -3,6 +3,12 @@
 #import <os/proc.h>
 #import <string.h>
 
+@interface NSExtension : NSObject
++ (nullable instancetype)extensionWithIdentifier:(NSString *)identifier error:(NSError **)error;
+- (void)beginExtensionRequestWithInputItems:(nullable NSArray *)inputItems
+                                 completion:(void (^ _Nullable)(id<NSCopying> _Nullable requestIdentifier, NSError * _Nullable error))completion;
+@end
+
 static uint64_t current_footprint_mb(void) {
     task_vm_info_data_t info;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
