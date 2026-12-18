@@ -48,3 +48,4 @@ targets:
       - sdk: QuartzCore.framework
       - sdk: UIKit.framework
       - sdk: Foundation.framework
+      - sdk: UniformTypeIdentifiers.framework

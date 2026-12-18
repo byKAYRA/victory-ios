@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = [".", "crates/victory-platform"]
+members = [".", "crates/victory-platform", "crates/victory-pe", "crates/victory-hle-ios"]
 
 [package]
 name = "victory-ios-core"
@@ -15,6 +15,8 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 libc = "0.2"
 victory-platform = { path = "crates/victory-platform" }
+victory-pe = { path = "crates/victory-pe" }
+victory-hle-ios = { path = "crates/victory-hle-ios" }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2 = "0.6"

@@ -1,4 +1,8 @@
-//! Phase 2 iOS diagnostic & platform core for Victory-iOS.
+//! Phase 3 iOS core for Victory-iOS:
+//! - Metal + Unified Memory zero-copy + `mach_vm_remap` probes
+//! - `victory-platform` iOS memory & `__ulock` conformance tests
+//! - `victory-hle-ios` virtual drive translation & hardware LZFSE compression tests
+//! - `victory-pe` read-only PE32+ image inspector for Xbox Series executables
 
 use std::ffi::{CStr, c_char, c_void};
 
@@ -13,6 +17,8 @@ pub struct VictoryProbeResult {
     pub increased_memory_entitlement: bool,
     pub platform_tests_passed: u32,
     pub platform_tests_total: u32,
+    pub vfs_tests_passed: u32,
+    pub vfs_tests_total: u32,
     pub recommended_working_set_mb: u64,
     pub max_buffer_length_mb: u64,
     pub phys_footprint_mb: u64,
@@ -33,12 +39,45 @@ impl Default for VictoryProbeResult {
             increased_memory_entitlement: false,
             platform_tests_passed: 0,
             platform_tests_total: 0,
+            vfs_tests_passed: 0,
+            vfs_tests_total: 0,
             recommended_working_set_mb: 0,
             max_buffer_length_mb: 0,
             phys_footprint_mb: 0,
             available_memory_mb: 0,
             device_name: [0; 128],
             status_msg: [0; 256],
+        }
+    }
+}
+
+#[repr(C)]
+pub struct VictoryPeSummary {
+    pub ok: bool,
+    pub machine: u16,
+    pub sections: u32,
+    pub import_modules: u32,
+    pub import_symbols: u32,
+    pub size_of_image_mb: u32,
+    pub entry_rva: u32,
+    pub has_tls: bool,
+    pub has_pdata: bool,
+    pub summary: [c_char; 256],
+}
+
+impl Default for VictoryPeSummary {
+    fn default() -> Self {
+        Self {
+            ok: false,
+            machine: 0,
+            sections: 0,
+            import_modules: 0,
+            import_symbols: 0,
+            size_of_image_mb: 0,
+            entry_rva: 0,
+            has_tls: false,
+            has_pdata: false,
+            summary: [0; 256],
         }
     }
 }
@@ -132,9 +171,6 @@ mod apple {
         }
     }
 
-    /// Checks via `SecTaskCopyValueForEntitlement` (resolved dynamically) whether
-    /// `com.apple.developer.kernel.increased-memory-limit` is actually active on
-    /// this running process.
     fn has_increased_memory_entitlement() -> bool {
         use objc2_foundation::NSString;
         type SecTaskCreateFromSelfFn = unsafe extern "C" fn(*const c_void) -> *mut c_void;
@@ -258,9 +294,13 @@ mod apple {
         res.increased_memory_entitlement = has_increased_memory_entitlement();
         res.vm_remap_ok = test_vm_remap();
 
-        let (passed, total) = victory_platform::run_conformance_tests();
-        res.platform_tests_passed = passed;
-        res.platform_tests_total = total;
+        let (p_ok, p_tot) = victory_platform::run_conformance_tests();
+        res.platform_tests_passed = p_ok;
+        res.platform_tests_total = p_tot;
+
+        let (v_ok, v_tot) = victory_hle_ios::run_vfs_tests();
+        res.vfs_tests_passed = v_ok;
+        res.vfs_tests_total = v_tot;
 
         let Some(device) = MTLCreateSystemDefaultDevice() else {
             write_cstr(&mut res.status_msg, "MTLCreateSystemDefaultDevice returned nil");
@@ -285,8 +325,9 @@ mod apple {
                 && res.vm_remap_ok
                 && res.supports_mesh_shaders
                 && res.platform_tests_passed == res.platform_tests_total
+                && res.vfs_tests_passed == res.vfs_tests_total
             {
-                "PHASE 2 READY: Metal + Platform + Entitlement probe OK"
+                "PHASE 3 READY: Metal + Platform + VFS/LZFSE + PE OK"
             } else {
                 "PARTIAL: Check flags above"
             },
@@ -349,6 +390,52 @@ pub extern "C" fn victory_ios_run_probe() -> VictoryProbeResult {
         write_cstr(&mut res.status_msg, "Non-Apple target");
         res
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn victory_ios_inspect_pe(path: *const c_char) -> VictoryPeSummary {
+    let mut out = VictoryPeSummary::default();
+    if path.is_null() {
+        write_cstr(&mut out.summary, "null path");
+        return out;
+    }
+    let path_str = unsafe { CStr::from_ptr(path) }.to_string_lossy();
+    let bytes = match std::fs::read(path_str.as_ref()) {
+        Ok(b) => b,
+        Err(e) => {
+            write_cstr(&mut out.summary, &format!("read error: {e}"));
+            return out;
+        }
+    };
+    match victory_pe::ImageInfo::parse(&bytes) {
+        Ok(info) => {
+            out.ok = true;
+            out.machine = info.machine;
+            out.sections = info.sections.len() as u32;
+            out.import_modules = info.imports.len() as u32;
+            out.import_symbols = info.imports.iter().map(|m| m.symbols.len() as u32).sum();
+            out.size_of_image_mb = info.size_of_image >> 20;
+            out.entry_rva = info.entry_rva;
+            out.has_tls = info.tls.is_some();
+            out.has_pdata = info.has_exception_table;
+            let mods: Vec<&str> = info.imports.iter().take(4).map(|m| m.name.as_str()).collect();
+            write_cstr(
+                &mut out.summary,
+                &format!(
+                    "PE32+ OK: {}MB, {} secs, {} DLLs ({} syms) [{}...]",
+                    out.size_of_image_mb,
+                    out.sections,
+                    out.import_modules,
+                    out.import_symbols,
+                    mods.join(", ")
+                ),
+            );
+        }
+        Err(e) => {
+            write_cstr(&mut out.summary, &format!("PE parse error: {e}"));
+        }
+    }
+    out
 }
 
 #[unsafe(no_mangle)]
