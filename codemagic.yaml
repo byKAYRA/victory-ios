@@ -1,0 +1,43 @@
+workflows:
+  victory-ios-ipa:
+    name: Victory-iOS Unsigned IPA
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    scripts:
+      - name: Install Rust iOS target
+        script: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl https://sh.rustup.rs -sSf | sh -s -- -y
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup target add aarch64-apple-ios
+      - name: Build Rust core (aarch64-apple-ios)
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo build --release --target aarch64-apple-ios
+      - name: Generate Xcode project & build unsigned .app
+        script: |
+          which xcodegen || brew install xcodegen
+          cd ios
+          xcodegen generate
+          xcodebuild \
+            -project VictoryiOS.xcodeproj \
+            -scheme VictoryiOS \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath ../build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+      - name: Package unsigned IPA with ad-hoc entitlements
+        script: |
+          APP="build/DerivedData/Build/Products/Release-iphoneos/VictoryiOS.app"
+          codesign --force --sign - --entitlements ios/VictoryMemoryHost/MemoryHost.entitlements "$APP/PlugIns/VictoryMemoryHost.appex"
+          codesign --force --sign - --entitlements ios/VictoryiOS/VictoryiOS.entitlements "$APP"
+          codesign -d --entitlements :- "$APP"
+          mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          cd dist
+          zip -qry VictoryiOS-unsigned.ipa Payload
+    artifacts:
+      - dist/VictoryiOS-unsigned.ipa
