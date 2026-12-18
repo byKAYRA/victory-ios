@@ -41,8 +41,13 @@ jobs:
 
       - name: Package unsigned IPA for SideStore
         run: |
+          APP="build/DerivedData/Build/Products/Release-iphoneos/VictoryiOS.app"
+          codesign --force --sign - --entitlements ios/VictoryMemoryHost/MemoryHost.entitlements "$APP/PlugIns/VictoryMemoryHost.appex"
+          codesign --force --sign - --entitlements ios/VictoryiOS/VictoryiOS.entitlements "$APP"
+          echo "=== Embedded entitlements ==="
+          codesign -d --entitlements :- "$APP"
           mkdir -p dist/Payload
-          cp -R build/DerivedData/Build/Products/Release-iphoneos/VictoryiOS.app dist/Payload/
+          cp -R "$APP" dist/Payload/
           cd dist
           zip -qry VictoryiOS-unsigned.ipa Payload
           ls -lh VictoryiOS-unsigned.ipa
