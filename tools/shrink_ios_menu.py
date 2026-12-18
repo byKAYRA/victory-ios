@@ -70,7 +70,7 @@ def pack_vvfs(src_path: Path, dst_path: Path, elide_movies: bool = False) -> tup
     raw_size = src_path.stat().st_size
     n_chunks = (raw_size + CHUNK_SIZE - 1) // CHUNK_SIZE if raw_size > 0 else 0
 
-    header_size = 24
+    header_size = 32
     table_size = n_chunks * 16
     data_offset = header_size + table_size
 
@@ -108,7 +108,7 @@ def pack_vvfs(src_path: Path, dst_path: Path, elide_movies: bool = False) -> tup
             cur_offset += comp_len
 
         fout.seek(0)
-        fout.write(struct.pack("<8sIIQ", VVFS_MAGIC, ALGO_ZLIB, CHUNK_SIZE, raw_size))
+        fout.write(struct.pack("<8sIIQQ", VVFS_MAGIC, ALGO_ZLIB, CHUNK_SIZE, raw_size, n_chunks))
         for off, comp_len, raw_len in entries:
             fout.write(struct.pack("<QII", off, comp_len, raw_len))
 

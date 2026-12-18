@@ -463,7 +463,7 @@ pub extern "C" fn victory_ios_unpack_vvfs(src_vvfs: *const c_char, dst_raw: *con
     let Ok(dst_s) = unsafe { CStr::from_ptr(dst_raw) }.to_str() else {
         return false;
     };
-    let Ok(mut vfs) = victory_hle_ios::VvfsFile::open(src_s) else {
+    let Ok(mut vfs) = victory_hle_ios::VvfsFile::open(std::path::Path::new(src_s)) else {
         return false;
     };
     let dst_path = std::path::Path::new(dst_s);
@@ -475,7 +475,7 @@ pub extern "C" fn victory_ios_unpack_vvfs(src_vvfs: *const c_char, dst_raw: *con
     };
     let mut buf = vec![0u8; 65536];
     let mut offset = 0u64;
-    let total = vfs.raw_size();
+    let total = vfs.orig_size;
     while offset < total {
         let Ok(n) = vfs.read_at(offset, &mut buf) else {
             return false;
