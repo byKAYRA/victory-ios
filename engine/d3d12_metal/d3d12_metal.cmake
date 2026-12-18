@@ -13,7 +13,7 @@
 set(D3D12VK_DIR "${GTA6RT_ROOT}/d3d12_vulkan")
 get_filename_component(D3D12MTL_DIR "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
 if(NOT D3D12MTL_BIN)
-  set(D3D12MTL_BIN "${D3D12MTL_BIN}")
+  set(D3D12MTL_BIN "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 
 set(_overlay "${D3D12MTL_BIN}/d3d12_metal_overlay.yaml")
