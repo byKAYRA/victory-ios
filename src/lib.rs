@@ -58,7 +58,6 @@ fn write_cstr(dst: &mut [c_char], s: &str) {
 mod apple {
     use super::*;
     use core::ptr::NonNull;
-    use objc2::rc::Retained;
     use objc2::runtime::ProtocolObject;
     use objc2_metal::*;
     use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
@@ -118,7 +117,8 @@ mod apple {
             compressed_lifetime: u64,
             phys_footprint: u64,
         }
-        const TASK_VM_INFO: libc::c_int = 22;
+        const TASK_VM_INFO: u32 = 22;
+        #[allow(deprecated)]
         unsafe {
             let mut info: TaskVmInfo = std::mem::zeroed();
             let mut count = (std::mem::size_of::<TaskVmInfo>() / 4) as u32;
@@ -136,6 +136,7 @@ mod apple {
         let size: u64 = 64 * 1024;
         let mut src: u64 = 0;
         let mut alias: u64 = 0;
+        #[allow(deprecated)]
         unsafe {
             let task = libc::mach_task_self();
             if mach_vm_allocate(task, &raw mut src, size, VM_FLAGS_ANYWHERE) != 0 {
@@ -175,6 +176,7 @@ mod apple {
     fn test_zero_copy_metal(device: &ProtocolObject<dyn MTLDevice>) -> bool {
         let size: u64 = 64 * 1024;
         let mut addr: u64 = 0;
+        #[allow(deprecated)]
         unsafe {
             let task = libc::mach_task_self();
             if mach_vm_allocate(task, &raw mut addr, size, VM_FLAGS_ANYWHERE) != 0 {
