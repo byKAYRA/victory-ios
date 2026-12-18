@@ -37,10 +37,12 @@ jobs:
             -project VictoryiOS.xcodeproj \
             -scheme VictoryiOS \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -configuration Release \
             -derivedDataPath ../build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' \
             build
 
       - name: Package unsigned IPA for SideStore
@@ -50,10 +52,11 @@ jobs:
           codesign --force --sign - --entitlements ios/VictoryiOS/VictoryiOS.entitlements "$APP"
           echo "=== Embedded entitlements ==="
           codesign -d --entitlements :- "$APP"
+          rm -rf dist/Payload
           mkdir -p dist/Payload
-          cp -R "$APP" dist/Payload/
+          ditto "$APP" dist/Payload/VictoryiOS.app
           cd dist
-          zip -qry VictoryiOS-unsigned.ipa Payload
+          /usr/bin/zip -qry VictoryiOS-unsigned.ipa Payload
           ls -lh VictoryiOS-unsigned.ipa
 
       - name: Upload IPA artifact
