@@ -1,10 +1,4 @@
-//! Milestone 1 iOS diagnostic core for Victory-iOS.
-//!
-//! Verifies the two foundational primitives required by the VIvid/Metal
-//! architecture on iPhone (A15+ / iOS):
-//! 1. Unified Memory zero-copy MTLBuffer (`newBufferWithBytesNoCopy` + `StorageModeShared`)
-//! 2. `mach_vm_allocate` + `mach_vm_remap` aliased physical pages
-//! 3. `MTLDevice` capabilities (Mesh Shaders / Apple7+ / Apple8+) & Jetsam memory headroom
+//! Phase 2 iOS diagnostic & platform core for Victory-iOS.
 
 use std::ffi::{CStr, c_char, c_void};
 
@@ -16,6 +10,9 @@ pub struct VictoryProbeResult {
     pub supports_apple8: bool,
     pub zero_copy_ok: bool,
     pub vm_remap_ok: bool,
+    pub increased_memory_entitlement: bool,
+    pub platform_tests_passed: u32,
+    pub platform_tests_total: u32,
     pub recommended_working_set_mb: u64,
     pub max_buffer_length_mb: u64,
     pub phys_footprint_mb: u64,
@@ -33,6 +30,9 @@ impl Default for VictoryProbeResult {
             supports_apple8: false,
             zero_copy_ok: false,
             vm_remap_ok: false,
+            increased_memory_entitlement: false,
+            platform_tests_passed: 0,
+            platform_tests_total: 0,
             recommended_working_set_mb: 0,
             max_buffer_length_mb: 0,
             phys_footprint_mb: 0,
@@ -132,6 +132,51 @@ mod apple {
         }
     }
 
+    /// Checks via `SecTaskCopyValueForEntitlement` (resolved dynamically) whether
+    /// `com.apple.developer.kernel.increased-memory-limit` is actually active on
+    /// this running process.
+    fn has_increased_memory_entitlement() -> bool {
+        use objc2_foundation::NSString;
+        type SecTaskCreateFromSelfFn = unsafe extern "C" fn(*const c_void) -> *mut c_void;
+        type SecTaskCopyValueFn =
+            unsafe extern "C" fn(*mut c_void, *const c_void, *mut *mut c_void) -> *mut c_void;
+        type CFBooleanGetValueFn = unsafe extern "C" fn(*const c_void) -> u8;
+        type CFReleaseFn = unsafe extern "C" fn(*const c_void);
+
+        unsafe {
+            let create_sym = libc::dlsym(libc::RTLD_DEFAULT, c"SecTaskCreateFromSelf".as_ptr());
+            let copy_sym =
+                libc::dlsym(libc::RTLD_DEFAULT, c"SecTaskCopyValueForEntitlement".as_ptr());
+            let bool_sym = libc::dlsym(libc::RTLD_DEFAULT, c"CFBooleanGetValue".as_ptr());
+            let release_sym = libc::dlsym(libc::RTLD_DEFAULT, c"CFRelease".as_ptr());
+            if create_sym.is_null() || copy_sym.is_null() || bool_sym.is_null() || release_sym.is_null()
+            {
+                return false;
+            }
+            let create_fn: SecTaskCreateFromSelfFn = std::mem::transmute(create_sym);
+            let copy_fn: SecTaskCopyValueFn = std::mem::transmute(copy_sym);
+            let bool_fn: CFBooleanGetValueFn = std::mem::transmute(bool_sym);
+            let release_fn: CFReleaseFn = std::mem::transmute(release_sym);
+
+            let task = create_fn(std::ptr::null());
+            if task.is_null() {
+                return false;
+            }
+            let key = NSString::from_str("com.apple.developer.kernel.increased-memory-limit");
+            let key_ptr: *const c_void = (&*key as *const NSString).cast();
+            let val = copy_fn(task, key_ptr, std::ptr::null_mut());
+            let granted = if !val.is_null() {
+                let b = bool_fn(val) != 0;
+                release_fn(val);
+                b
+            } else {
+                false
+            };
+            release_fn(task);
+            granted
+        }
+    }
+
     fn test_vm_remap() -> bool {
         let size: u64 = 64 * 1024;
         let mut src: u64 = 0;
@@ -152,7 +197,7 @@ mod apple {
                 VM_FLAGS_ANYWHERE,
                 task,
                 src,
-                0, // copy = FALSE -> shared physical pages
+                0,
                 &raw mut cur_prot,
                 &raw mut max_prot,
                 VM_INHERIT_NONE,
@@ -210,7 +255,12 @@ mod apple {
         let mut res = VictoryProbeResult::default();
         res.phys_footprint_mb = phys_footprint_bytes() >> 20;
         res.available_memory_mb = unsafe { os_proc_available_memory() as u64 } >> 20;
+        res.increased_memory_entitlement = has_increased_memory_entitlement();
         res.vm_remap_ok = test_vm_remap();
+
+        let (passed, total) = victory_platform::run_conformance_tests();
+        res.platform_tests_passed = passed;
+        res.platform_tests_total = total;
 
         let Some(device) = MTLCreateSystemDefaultDevice() else {
             write_cstr(&mut res.status_msg, "MTLCreateSystemDefaultDevice returned nil");
@@ -223,7 +273,6 @@ mod apple {
 
         res.supports_apple7 = device.supportsFamily(MTLGPUFamily::Apple7);
         res.supports_apple8 = device.supportsFamily(MTLGPUFamily::Apple8);
-        // Apple7 (A14/M1) and newer support Metal Mesh Shaders on Apple GPUs.
         res.supports_mesh_shaders = res.supports_apple7;
         res.recommended_working_set_mb = device.recommendedMaxWorkingSetSize() >> 20;
         res.max_buffer_length_mb = (device.maxBufferLength() as u64) >> 20;
@@ -231,10 +280,15 @@ mod apple {
 
         write_cstr(
             &mut res.status_msg,
-            if res.metal_ok && res.zero_copy_ok && res.vm_remap_ok && res.supports_mesh_shaders {
-                "READY: Apple GPU + Unified Memory zero-copy + vm_remap OK"
+            if res.metal_ok
+                && res.zero_copy_ok
+                && res.vm_remap_ok
+                && res.supports_mesh_shaders
+                && res.platform_tests_passed == res.platform_tests_total
+            {
+                "PHASE 2 READY: Metal + Platform + Entitlement probe OK"
             } else {
-                "PARTIAL: Check individual flags above"
+                "PARTIAL: Check flags above"
             },
         );
         res

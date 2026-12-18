@@ -9,6 +9,7 @@ final class MetalHostView: UIView {
 final class ViewController: UIViewController {
     private let metalView = MetalHostView()
     private let label = UILabel()
+    private var baseText = ""
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -20,18 +21,18 @@ final class ViewController: UIViewController {
         view.addSubview(metalView)
 
         label.numberOfLines = 0
-        label.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .medium)
+        label.font = UIFont.monospacedSystemFont(ofSize: 12, weight: .medium)
         label.textColor = .white
-        label.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+        label.backgroundColor = UIColor.black.withAlphaComponent(0.72)
         label.layer.cornerRadius = 12
         label.layer.masksToBounds = true
         label.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(label)
 
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            label.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            label.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            label.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            label.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
         ])
 
         runDiagnostics()
@@ -57,20 +58,35 @@ final class ViewController: UIViewController {
             $0.withMemoryRebound(to: CChar.self, capacity: 256) { String(cString: $0) }
         }
 
-        label.text = """
-          Victory-iOS (Milestone 1 Probe)
-          -------------------------------
+        baseText = """
+          Victory-iOS (Phase 2 Probe)
+          --------------------------------
           GPU: \(devName)
-          Metal OK: \(probe.metal_ok)
-          Apple7 / Apple8 (A15): \(probe.supports_apple7) / \(probe.supports_apple8)
-          Mesh Shaders: \(probe.supports_mesh_shaders)
-          Zero-Copy MTLBuffer: \(probe.zero_copy_ok)
-          mach_vm_remap Alias: \(probe.vm_remap_ok)
-          Working Set Rec: \(probe.recommended_working_set_mb) MB
-          Max Buffer Len: \(probe.max_buffer_length_mb) MB
+          Metal / Mesh Shaders: \(probe.metal_ok) / \(probe.supports_mesh_shaders)
+          Zero-Copy / vm_remap: \(probe.zero_copy_ok) / \(probe.vm_remap_ok)
+          Platform Tests: \(probe.platform_tests_passed)/\(probe.platform_tests_total)
+          Increased-Mem Entitl.: \(probe.increased_memory_entitlement)
           Jetsam Footprint: \(probe.phys_footprint_mb) MB
           Jetsam Available: \(probe.available_memory_mb) MB
+          Working Set / MaxBuf: \(probe.recommended_working_set_mb) / \(probe.max_buffer_length_mb) MB
           Status: \(status)
         """
+        label.text = baseText + "\n  MemoryHost XPC: probing..."
+
+        victory_memhost_probe { [weak self] mh in
+            guard let self else { return }
+            let err = withUnsafePointer(to: mh.error_msg) {
+                $0.withMemoryRebound(to: CChar.self, capacity: 128) { String(cString: $0) }
+            }
+            let mhText = """
+              MemoryHost (com.apple.ar.viewer):
+                Connected: \(mh.connected) (PID \(mh.ext_pid))
+                64MB Map OK: \(mh.mapped_64mb_ok)
+                Ext Footprint/Avail: \(mh.ext_footprint_mb) / \(mh.ext_available_mb) MB
+                Main After: \(mh.main_footprint_after_mb) / \(mh.main_available_after_mb) MB
+                Note: \(err.isEmpty ? "OK" : err)
+            """
+            self.label.text = self.baseText + "\n" + mhText
+        }
     }
 }

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#import "MemoryHostClient.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,6 +16,9 @@ typedef struct {
     bool supports_apple8;
     bool zero_copy_ok;
     bool vm_remap_ok;
+    bool increased_memory_entitlement;
+    uint32_t platform_tests_passed;
+    uint32_t platform_tests_total;
     uint64_t recommended_working_set_mb;
     uint64_t max_buffer_length_mb;
     uint64_t phys_footprint_mb;
@@ -23,10 +27,10 @@ typedef struct {
     char status_msg[256];
 } VictoryProbeResult;
 
-/// Runs the Milestone 1 Apple Silicon / Metal / mach_vm diagnostics on iOS.
+/// Runs the Phase 2 Apple Silicon / Metal / victory-platform diagnostics on iOS.
 VictoryProbeResult victory_ios_run_probe(void);
 
-/// Presents a single Metal clear+triangle frame onto the given CAMetalLayer pointer.
+/// Presents a single Metal clear frame onto the given CAMetalLayer pointer.
 bool victory_ios_render_layer(void *ca_metal_layer);
 
 #ifdef __cplusplus

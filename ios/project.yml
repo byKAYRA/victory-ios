@@ -4,6 +4,23 @@ options:
   deploymentTarget:
     iOS: "16.0"
 targets:
+  VictoryMemoryHost:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: VictoryMemoryHost
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kayra.victoryios.MemoryHost
+        INFOPLIST_FILE: VictoryMemoryHost/Info.plist
+        CODE_SIGN_ENTITLEMENTS: VictoryMemoryHost/MemoryHost.entitlements
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_BITCODE: "NO"
+    dependencies:
+      - sdk: Foundation.framework
+
   VictoryiOS:
     type: application
     platform: iOS
@@ -26,6 +43,7 @@ targets:
         CODE_SIGN_IDENTITY: ""
         ENABLE_BITCODE: "NO"
     dependencies:
+      - target: VictoryMemoryHost
       - sdk: Metal.framework
       - sdk: QuartzCore.framework
       - sdk: UIKit.framework
