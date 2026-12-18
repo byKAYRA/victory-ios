@@ -35,6 +35,7 @@ pub fn translate_title_path(
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod compression {
     use std::ffi::c_void;
+    use std::path::Path;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
