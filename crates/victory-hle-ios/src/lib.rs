@@ -39,6 +39,7 @@ mod compression {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
+    #[allow(dead_code)]
     pub enum Algorithm {
         Lz4 = 0x100,
         Zlib = 0x205,

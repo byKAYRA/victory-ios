@@ -413,12 +413,12 @@ pub extern "C" fn victory_ios_inspect_pe(path: *const c_char) -> VictoryPeSummar
             out.machine = info.machine;
             out.sections = info.sections.len() as u32;
             out.import_modules = info.imports.len() as u32;
-            out.import_symbols = info.imports.iter().map(|m| m.symbols.len() as u32).sum();
+            out.import_symbols = info.imports.iter().map(|m| m.entries.len() as u32).sum();
             out.size_of_image_mb = info.size_of_image >> 20;
             out.entry_rva = info.entry_rva;
             out.has_tls = info.tls.is_some();
             out.has_pdata = info.has_exception_table;
-            let mods: Vec<&str> = info.imports.iter().take(4).map(|m| m.name.as_str()).collect();
+            let mods: Vec<&str> = info.imports.iter().take(4).map(|m| m.dll.as_str()).collect();
             write_cstr(
                 &mut out.summary,
                 &format!(
