@@ -45,7 +45,6 @@ std::unique_ptr<Window> create_window(const char*, std::uint32_t width, std::uin
 }
 
 }  // namespace gta6rt::metal
-#endif
 
 #else
 #import <AppKit/AppKit.h>

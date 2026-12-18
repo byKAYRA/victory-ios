@@ -899,7 +899,11 @@ void MetalQueue::end_command_buffer(id<MTLCommandBuffer> cb, std::span<const Eve
           }();
           const bool lost = !victim && e &&
                             (!go_on || e.code == MTLCommandBufferErrorTimeout ||
-                             e.code == MTLCommandBufferErrorAccessRevoked || e.code == MTLCommandBufferErrorDeviceRemoved);
+                             e.code == MTLCommandBufferErrorAccessRevoked
+#if !TARGET_OS_IPHONE
+                             || e.code == MTLCommandBufferErrorDeviceRemoved
+#endif
+                            );
           stats->command_buffer_errors++;
           if (victim) stats->command_buffer_victims++;
           errors->unreported.fetch_add(1);
