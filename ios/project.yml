@@ -74,6 +74,7 @@ targets:
     dependencies:
       - target: VictoryMemoryHost
       - sdk: Metal.framework
+      - sdk: MetalFX.framework
       - sdk: QuartzCore.framework
       - sdk: UIKit.framework
       - sdk: Foundation.framework
