@@ -224,7 +224,7 @@ public:
             if (!n || (frame - 1) % n != 0) return;
             char name[48];
             std::snprintf(name, sizeof(name), "present_%06llu.png", static_cast<unsigned long long>(frame));
-            writer_ = std::jthread([this, frame, extent, format, pq, path = dir_ / name,
+            writer_ = std::thread([this, frame, extent, format, pq, path = dir_ / name,
                                     bytes = std::vector<std::uint8_t>(src, src + size)] {
                 try {
                     if (publish(path, extent, format, pq, bytes.data())) {
@@ -325,13 +325,16 @@ private:
         return false;
     }
 
+    ~PresentDump() {
+        if (writer_.joinable()) writer_.join();
+    }
     std::filesystem::path dir_;
     std::atomic<std::uint64_t> interval_{0};
     std::filesystem::path first_lit_dir_;
     std::atomic<std::uint64_t> first_lit_interval_{0};
     std::atomic<bool> first_lit_found_{false};
     std::uint64_t first_lit_black_ = 0;
-    std::jthread writer_;  // joined before the state it uses is destroyed
+    std::thread writer_;  // joined before the state it uses is destroyed
 };
 
 }  // namespace leonida::present_dump

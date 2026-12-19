@@ -739,34 +739,33 @@ private:
     void ensure_worker_and_wake() {
         std::lock_guard lock(worker_mutex_);
         if (!worker_.joinable()) {
-            worker_ = std::jthread([this](std::stop_token stop) { worker_loop(stop); });
+            stop_requested_.store(false);
+            worker_ = std::thread([this]() { worker_loop(); });
         }
         wake_requested_ = true;
         worker_cv_.notify_one();
     }
 
-    // Each worker owns its stop_token, so a stop only ever reaches the thread it was
-    // sent to; a worker started after this call is unaffected by it.
     void stop_worker() {
-        std::jthread to_join;
+        std::thread to_join;
         {
             std::lock_guard lock(worker_mutex_);
             if (!worker_.joinable()) return;
-            worker_.request_stop();
+            stop_requested_.store(true);
             worker_cv_.notify_all();
             to_join = std::move(worker_);
         }
         if (to_join.joinable()) to_join.join();
     }
 
-    void worker_loop(std::stop_token stop) {
+    void worker_loop() {
         for (;;) {
             {
                 std::unique_lock lock(worker_mutex_);
-                if (stop.stop_requested()) return;
+                if (stop_requested_.load()) return;
                 if (active_count_.load(std::memory_order_relaxed) == 0 && !wake_requested_) {
-                    worker_cv_.wait(lock, stop, [this]() { return wake_requested_; });
-                    if (stop.stop_requested()) return;
+                    worker_cv_.wait(lock, [this]() { return stop_requested_.load() || wake_requested_; });
+                    if (stop_requested_.load()) return;
                 }
                 wake_requested_ = false;
             }
@@ -774,11 +773,11 @@ private:
             pump_all();
 
             std::unique_lock lock(worker_mutex_);
-            if (stop.stop_requested()) return;
+            if (stop_requested_.load()) return;
             if (!wake_requested_ && active_count_.load(std::memory_order_relaxed) > 0) {
                 // One 256-byte output block lasts ~2.67 ms at 48 kHz mono.
-                worker_cv_.wait_for(lock, stop, std::chrono::milliseconds(2),
-                                    [this]() { return wake_requested_; });
+                worker_cv_.wait_for(lock, std::chrono::milliseconds(2),
+                                    [this]() { return stop_requested_.load() || wake_requested_; });
             }
         }
     }
@@ -790,7 +789,8 @@ private:
 
     std::mutex worker_mutex_;
     std::condition_variable_any worker_cv_;
-    std::jthread worker_;
+    std::thread worker_;
+    std::atomic<bool> stop_requested_{false};
     bool wake_requested_ = false;
 };
 
