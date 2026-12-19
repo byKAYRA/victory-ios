@@ -53,6 +53,9 @@ workflows:
         script: |
           APP="build/DerivedData/Build/Products/Release-iphoneos/VictoryiOS.app"
           codesign --force --sign - --entitlements ios/VictoryMemoryHost/MemoryHost.entitlements "$APP/PlugIns/VictoryMemoryHost.appex"
+          if [ -d "$APP/PlugIns/MadeiraJITHelper.appex" ]; then
+            codesign --force --sign - "$APP/PlugIns/MadeiraJITHelper.appex"
+          fi
           codesign --force --sign - --entitlements ios/VictoryiOS/VictoryiOS.entitlements "$APP"
           codesign -d --entitlements :- "$APP"
           rm -rf dist/Payload

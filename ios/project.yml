@@ -21,11 +21,40 @@ targets:
     dependencies:
       - sdk: Foundation.framework
 
+  MadeiraJITHelper:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: MadeiraJITHelper
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kayra.victoryios.JITHelper
+        INFOPLIST_FILE: MadeiraJITHelper/Info.plist
+        FRAMEWORK_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Frameworks"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_BITCODE: "NO"
+    dependencies:
+      - framework: Frameworks/StikJIT.xcframework
+        embed: true
+      - sdk: Foundation.framework
+
   VictoryiOS:
     type: application
     platform: iOS
     sources:
       - path: VictoryiOS
+        excludes:
+          - "madeira-jit.js"
+    resources:
+      - path: VictoryiOS/madeira-jit.js
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kayra.victoryios
@@ -74,6 +103,9 @@ targets:
         ENABLE_BITCODE: "NO"
     dependencies:
       - target: VictoryMemoryHost
+      - target: MadeiraJITHelper
+      - framework: Frameworks/StikJIT.xcframework
+        embed: true
       - sdk: Metal.framework
       - sdk: MetalFX.framework
       - sdk: QuartzCore.framework

@@ -17,6 +17,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     private let bootButton = UIButton(type: .system)
     private let toggleHudButton = UIButton(type: .system)
     private var pickingSplash = false
+    private var pickingPairing = false
     private var baseText = ""
     private var memHostText = "\n  MemoryHost XPC: probing..."
     private var peText = "\n  PE / Splash: drop game files in Files -> VictoryiOS"
@@ -107,12 +108,79 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     @objc private func bootGame() {
-        let jitReady = jit_check_debugged()
-        if !jitReady {
-            peText = "\n  HATA: JIT aktif değil (CS_DEBUGGED=false).\n  Önce StikDebug içinde madeira-jit.js ile VictoryiOS'a bağlan!"
+        if jit_check_debugged() {
+            startEngineWithJIT()
+            return
+        }
+        guard let pairingData = loadPairingData() else {
+            pickingSplash = false
+            pickingPairing = true
+            peText = "\n  Built-in JIT için SideStore pairing dosyasını (.mobiledevicepairing) seçin..."
+            refreshLabel()
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .item], asCopy: true)
+            picker.delegate = self
+            picker.allowsMultipleSelection = false
+            present(picker, animated: true)
+            return
+        }
+        guard let scriptUrl = Bundle.main.url(forResource: "madeira-jit", withExtension: "js"),
+              let scriptData = try? Data(contentsOf: scriptUrl) else {
+            peText = "\n  HATA: madeira-jit.js bundle içinde bulunamadı."
             refreshLabel()
             return
         }
+        bootButton.isEnabled = false
+        peText = "\n  Built-in JIT (MadeiraJITHelper) başlatılıyor..."
+        refreshLabel()
+        let req = MadeiraJITRequest.enable(
+            targetPID: getpid(),
+            pairingData: pairingData,
+            scriptBase64: scriptData.base64EncodedString()
+        )
+        MadeiraBuiltInJIT.send(req, started: { [weak self] in
+            DispatchQueue.global(qos: .userInitiated).async {
+                for _ in 0..<80 {
+                    if jit_check_debugged() {
+                        DispatchQueue.main.async { self?.startEngineWithJIT() }
+                        return
+                    }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                DispatchQueue.main.async {
+                    self?.peText = "\n  JIT zaman aşımı (LocalDevVPN açık ve pairing dosyası geçerli olmalı)."
+                    self?.bootButton.isEnabled = true
+                    self?.refreshLabel()
+                }
+            }
+        }, completion: { [weak self] result in
+            if case .failure(let err) = result, !jit_check_debugged() {
+                DispatchQueue.main.async {
+                    self?.peText = "\n  Built-in JIT hatası: \(err.localizedDescription)"
+                    self?.bootButton.isEnabled = true
+                    self?.refreshLabel()
+                }
+            }
+        })
+    }
+
+    private func loadPairingData() -> Data? {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
+        let direct = docs.appendingPathComponent("pairingFile.plist")
+        if let d = try? Data(contentsOf: direct), !d.isEmpty { return d }
+        if let items = try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil) {
+            for url in items {
+                let ext = url.pathExtension.lowercased()
+                let name = url.lastPathComponent.lowercased()
+                if ext == "mobiledevicepairing" || (ext == "plist" && name.contains("pairing")) {
+                    if let d = try? Data(contentsOf: url), !d.isEmpty { return d }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func startEngineWithJIT() {
         bootButton.isEnabled = false
         peText = "\n  JIT (CS_DEBUGGED): true\n  Preparing Documents/game..."
         refreshLabel()
@@ -153,7 +221,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             }
 
             DispatchQueue.main.async {
-                self.peText = "\n  Booting game_scarlett_master.exe (JIT=\(jitReady))..."
+                self.peText = "\n  Booting game_scarlett_master.exe (JIT=true)..."
                 self.refreshLabel()
             }
             let rc = gta6rt_ios_launch(exeUrl.path, gameDir.path, runDir.path, layerPtr)
@@ -254,6 +322,22 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
+        if pickingPairing {
+            pickingPairing = false
+            let fm = FileManager.default
+            if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first,
+               let data = try? Data(contentsOf: url), !data.isEmpty {
+                let dst = docs.appendingPathComponent("pairingFile.plist")
+                try? data.write(to: dst, options: .atomic)
+                peText = "\n  Pairing kaydedildi, JIT başlatılıyor..."
+                refreshLabel()
+                bootGame()
+                return
+            }
+            peText = "\n  Pairing dosyası okunamadı."
+            refreshLabel()
+            return
+        }
         if pickingSplash {
             if let img = UIImage(contentsOfFile: url.path) {
                 splashView.image = img
