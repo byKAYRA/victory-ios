@@ -110,19 +110,24 @@ foreach(_ns IN LISTS _shared_namespaces)
     string(APPEND _export_text "${_prefix}${_ns}*\n")
   endforeach()
 endforeach()
-set(_exports "${D3D12MTL_BIN}/d3d12_metal_exports.txt")
-file(CONFIGURE OUTPUT "${_exports}" CONTENT "${_export_text}")
-set(_prelinked "${D3D12MTL_BIN}/gta6rt_d3d12_metal_prelinked.o")
-add_custom_command(OUTPUT "${_prelinked}"
-  COMMAND "${CMAKE_LINKER}" -r -arch "${GTA6RT_ARCH}" -exported_symbols_list "${_exports}"
-          -o "${_prelinked}" "$<TARGET_OBJECTS:gta6rt_d3d12_metal_objs>"
-  COMMAND "${D3D12MTL_DIR}/tools/check_prelink.sh" "${_prelinked}"
-  DEPENDS gta6rt_d3d12_metal_objs $<TARGET_OBJECTS:gta6rt_d3d12_metal_objs> "${_exports}"
-  COMMAND_EXPAND_LISTS
-  COMMENT "Prelinking gta6rt_d3d12_metal (exports gta6rt_d3d12_metal_* only)"
-  VERBATIM)
-set_source_files_properties("${_prelinked}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-add_library(gta6rt_d3d12_metal STATIC "${_prelinked}")
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  add_library(gta6rt_d3d12_metal STATIC $<TARGET_OBJECTS:gta6rt_d3d12_metal_objs>)
+  add_dependencies(gta6rt_d3d12_metal gta6rt_d3d12_metal_objs)
+else()
+  set(_exports "${D3D12MTL_BIN}/d3d12_metal_exports.txt")
+  file(CONFIGURE OUTPUT "${_exports}" CONTENT "${_export_text}")
+  set(_prelinked "${D3D12MTL_BIN}/gta6rt_d3d12_metal_prelinked.o")
+  add_custom_command(OUTPUT "${_prelinked}"
+    COMMAND "${CMAKE_LINKER}" -r -arch "${GTA6RT_ARCH}" -exported_symbols_list "${_exports}"
+            -o "${_prelinked}" "$<TARGET_OBJECTS:gta6rt_d3d12_metal_objs>"
+    COMMAND "${D3D12MTL_DIR}/tools/check_prelink.sh" "${_prelinked}"
+    DEPENDS gta6rt_d3d12_metal_objs $<TARGET_OBJECTS:gta6rt_d3d12_metal_objs> "${_exports}"
+    COMMAND_EXPAND_LISTS
+    COMMENT "Prelinking gta6rt_d3d12_metal (exports gta6rt_d3d12_metal_* only)"
+    VERBATIM)
+  set_source_files_properties("${_prelinked}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+  add_library(gta6rt_d3d12_metal STATIC "${_prelinked}")
+endif()
 set_target_properties(gta6rt_d3d12_metal PROPERTIES LINKER_LANGUAGE CXX)
 target_include_directories(gta6rt_d3d12_metal INTERFACE "${D3D12MTL_DIR}/include")
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
