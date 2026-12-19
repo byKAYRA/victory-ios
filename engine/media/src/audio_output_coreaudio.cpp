@@ -5,7 +5,7 @@
 #if TARGET_OS_IPHONE
 
 namespace rt::xa2 {
-std::unique_ptr<AudioOutput> make_coreaudio_output() { return make_null_audio_output(); }
+std::unique_ptr<AudioOutput> make_coreaudio_output() { return make_silent_output(); }
 bool coreaudio_info(const AudioOutput*, CoreAudioInfo*) { return false; }
 }  // namespace rt::xa2
 
