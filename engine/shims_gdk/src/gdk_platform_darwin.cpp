@@ -7,7 +7,6 @@ namespace rt::gdk {
 void* display_deferral_acquire() { return reinterpret_cast<void*>(1); }
 void display_deferral_release(void*) {}
 }  // namespace rt::gdk
-#endif
 
 #else
 #include <CoreFoundation/CoreFoundation.h>

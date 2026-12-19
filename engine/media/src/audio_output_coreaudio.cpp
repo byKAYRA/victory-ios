@@ -1,6 +1,15 @@
 #include "audio_output.h"
 #include "media_common.h"
 
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+
+namespace rt::xa2 {
+std::unique_ptr<AudioOutput> make_coreaudio_output() { return make_null_audio_output(); }
+bool coreaudio_info(const AudioOutput*, CoreAudioInfo*) { return false; }
+}  // namespace rt::xa2
+
+#else
 #include <AudioToolbox/AudioToolbox.h>
 #include <AudioUnit/AudioUnit.h>
 #include <CoreAudio/CoreAudio.h>
@@ -198,3 +207,4 @@ bool coreaudio_info(const AudioOutput* out, CoreAudioInfo* info) {
 }
 
 }  // namespace rt::xa2
+#endif
