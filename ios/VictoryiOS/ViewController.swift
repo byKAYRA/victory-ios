@@ -107,9 +107,14 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     @objc private func bootGame() {
-        bootButton.isEnabled = false
         let jitReady = jit_check_debugged()
-        peText = "\n  JIT (CS_DEBUGGED): \(jitReady)\n  Preparing Documents/game..."
+        if !jitReady {
+            peText = "\n  HATA: JIT aktif değil (CS_DEBUGGED=false).\n  Önce StikDebug içinde madeira-jit.js ile VictoryiOS'a bağlan!"
+            refreshLabel()
+            return
+        }
+        bootButton.isEnabled = false
+        peText = "\n  JIT (CS_DEBUGGED): true\n  Preparing Documents/game..."
         refreshLabel()
 
         let layerPtr = Unmanaged.passUnretained(metalView.metalLayer).toOpaque()
