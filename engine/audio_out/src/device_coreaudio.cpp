@@ -1,5 +1,49 @@
 #include "device.h"
 
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <mach/mach_time.h>
+
+namespace gta6rt::audio_out {
+
+uint64_t host_now_ns() {
+    static mach_timebase_info_data_t tb = [] {
+        mach_timebase_info_data_t t;
+        mach_timebase_info(&t);
+        return t;
+    }();
+    const uint64_t t = mach_absolute_time();
+    return tb.numer == tb.denom ? t : static_cast<uint64_t>(static_cast<__uint128_t>(t) * tb.numer / tb.denom);
+}
+
+struct Device::Impl {};
+Device::Device() : impl_(new Impl()) {}
+Device::~Device() { delete impl_; }
+bool Device::prepare(uint32_t, RenderFn, void*, ChangeFn, void*, DeviceInfo* info, std::string*) {
+    if (info) {
+        info->id = 1;
+        info->channels = 2;
+        info->rate = 48000;
+        info->io_frames = 512;
+        info->latency_frames = 512;
+        info->max_frames = 4096;
+        info->name = "iOS Null Audio";
+    }
+    return false;
+}
+bool Device::start(std::string*) { return false; }
+void Device::close() {}
+bool Device::open() const { return false; }
+bool Device::query_default(uint32_t* id, uint32_t* channels, uint32_t* rate) {
+    if (id) *id = 1;
+    if (channels) *channels = 2;
+    if (rate) *rate = 48000;
+    return true;
+}
+
+}  // namespace gta6rt::audio_out
+
+#else
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -293,3 +337,4 @@ void Device::close() {
 }
 
 }  // namespace gta6rt::audio_out
+#endif
