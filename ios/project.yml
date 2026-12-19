@@ -40,6 +40,7 @@ targets:
           - "$(inherited)"
           - "-lvictory_ios_core"
           - "-lcompression"
+          - "-lz"
           - "-lc++"
           - "-Wl,-force_load,$(SRCROOT)/../build/engine-libs/libgta6rt_shims_core.a"
           - "-Wl,-force_load,$(SRCROOT)/../build/engine-libs/libgta6rt_shims_gdk.a"

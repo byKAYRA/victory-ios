@@ -1,4 +1,5 @@
 #import <QuartzCore/CAMetalLayer.h>
+#include <libkern/OSCacheControl.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -78,6 +79,12 @@ int gta6rt_gpu_memory_report(void*) {
 
 uint64_t gta6rt_gpu_memory_release(uint64_t) {
     return 0;
+}
+
+void __clear_cache(void* beg, void* end) {
+    if (end > beg) {
+        sys_icache_invalidate(beg, (size_t)((const char*)end - (const char*)beg));
+    }
 }
 
 }  // extern "C"
