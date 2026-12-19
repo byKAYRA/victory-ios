@@ -653,9 +653,10 @@ private:
         {
             std::lock_guard lock(worker_mutex_);
             if (workers_.empty()) {
+                stop_requested_.store(false);
                 const int n = worker_count();
                 for (int k = 0; k < n; ++k) {
-                    workers_.emplace_back([this, k, n](std::stop_token stop) { worker(stop, k, n); });
+                    workers_.emplace_back([this, k, n]() { worker(k, n); });
                 }
                 stats_.workers.store(static_cast<uint32_t>(n));
             }
@@ -673,22 +674,24 @@ private:
     }
 
     void stop_workers() {
-        std::vector<std::jthread> join;
+        std::vector<std::thread> join;
         {
             std::lock_guard lock(worker_mutex_);
-            for (auto& w : workers_) w.request_stop();
+            stop_requested_.store(true);
             join.swap(workers_);
         }
         cv_.notify_all();
-        join.clear();
+        for (auto& w : join) {
+            if (w.joinable()) w.join();
+        }
         stats_.workers.store(0);
     }
 
-    void worker(std::stop_token stop, uint32_t k, uint32_t n) {
+    void worker(uint32_t k, uint32_t n) {
         const int interval = env_int("GTA6RT_XMA_LOG_INTERVAL", 10);
         uint64_t next_summary = now_ns() + uint64_t(std::max(interval, 1)) * 1000000000ull;
         uint64_t seen = 0, last_frames = 0;
-        while (!stop.stop_requested()) {
+        while (!stop_requested_.load()) {
             pump_share(k, n);
             if (k == 0 && log_enabled() && now_ns() >= next_summary) {
                 next_summary = now_ns() + uint64_t(std::max(interval, 1)) * 1000000000ull;
@@ -704,9 +707,9 @@ private:
                 continue;
             }
             if (stats_.active.load() > 0) {
-                cv_.wait_for(lock, stop, std::chrono::milliseconds(2), [&] { return wake_seq_ != seen; });
+                cv_.wait_for(lock, std::chrono::milliseconds(2), [&] { return stop_requested_.load() || wake_seq_ != seen; });
             } else {
-                cv_.wait(lock, stop, [&] { return wake_seq_ != seen; });
+                cv_.wait(lock, [&] { return stop_requested_.load() || wake_seq_ != seen; });
             }
             seen = wake_seq_;
         }
@@ -725,7 +728,8 @@ private:
 
     std::mutex worker_mutex_;
     std::condition_variable_any cv_;
-    std::vector<std::jthread> workers_;
+    std::vector<std::thread> workers_;
+    std::atomic<bool> stop_requested_{false};
     uint64_t wake_seq_ = 0;
 };
 
