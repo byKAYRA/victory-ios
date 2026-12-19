@@ -51,13 +51,10 @@ uint64_t GTA6RT_GUEST_ABI ios_dispatch_message_a(const void*) { return 0; }
 uint64_t GTA6RT_GUEST_ABI ios_def_window_proc_a(uint64_t, uint32_t, uint64_t, uint64_t) { return 0; }
 }  // namespace
 void set_hidden(bool h) { g_hidden.store(h); }
-bool hidden() { return g_hidden.load(); }
-uint64_t primary_window() { return g_primary.load(); }
-void* mac_window_of(uint64_t) { return nullptr; }
-size_t windows_created() { return g_primary.load() ? 1 : 0; }
-void note_console_present() {}
-bool set_fullscreen(uint64_t, bool) { return true; }
-bool is_fullscreen(uint64_t) { return true; }
+int windows_created() { return g_primary.load() ? 1 : 0; }
+bool set_fullscreen(bool) { return true; }
+bool toggle_fullscreen() { return true; }
+bool fullscreen() { return true; }
 Stats stats() { return {}; }
 }  // namespace host::window
 
