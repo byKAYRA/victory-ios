@@ -123,11 +123,12 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             present(picker, animated: true)
             return
         }
-        guard let scriptUrl = Bundle.main.url(forResource: "madeira-jit", withExtension: "js"),
-              let scriptData = try? Data(contentsOf: scriptUrl) else {
-            peText = "\n  HATA: madeira-jit.js bundle içinde bulunamadı."
-            refreshLabel()
-            return
+        let scriptB64: String
+        if let scriptUrl = Bundle.main.url(forResource: "madeira-jit", withExtension: "js"),
+           let scriptData = try? Data(contentsOf: scriptUrl) {
+            scriptB64 = scriptData.base64EncodedString()
+        } else {
+            scriptB64 = MadeiraJITScript.base64
         }
         bootButton.isEnabled = false
         peText = "\n  Built-in JIT (MadeiraJITHelper) başlatılıyor..."
@@ -135,7 +136,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         let req = MadeiraJITRequest.enable(
             targetPID: getpid(),
             pairingData: pairingData,
-            scriptBase64: scriptData.base64EncodedString()
+            scriptBase64: scriptB64
         )
         MadeiraBuiltInJIT.send(req, started: { [weak self] in
             DispatchQueue.global(qos: .userInitiated).async {
