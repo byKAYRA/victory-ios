@@ -13,7 +13,10 @@
 // planted by the fault handler into window pages the title never mapped (such an access faults), write-watch shadows
 // and XMemResetWriteWatch, the title-memory/label/geometry notifications for the D3D12 layer, and the stream-pool
 // mirror of CopyPageMappingsBatchX. These are listed in STATUS.md.
+#include <TargetConditionals.h>
+#if !TARGET_OS_IPHONE
 #include <libproc.h>
+#endif
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <sys/sysctl.h>
@@ -373,7 +376,11 @@ void report_low_va() {
         const uint64_t bytes = std::min<uint64_t>(at + size, top) - at;
         char name[96];
         char path[1024] = {};
+#if !TARGET_OS_IPHONE
         if (info.share_mode != SM_EMPTY && proc_regionfilename(getpid(), at, path, sizeof path) > 0) {
+#else
+        if (false) {
+#endif
             const char* slash = std::strrchr(path, '/');
             const char* base = slash ? slash + 1 : path;
             const char* dash = std::strstr(base, ".metalarchive");
