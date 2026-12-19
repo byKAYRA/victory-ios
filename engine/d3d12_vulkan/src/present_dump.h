@@ -202,6 +202,9 @@ public:
         } catch (const std::exception&) { bad_value(); }
     }
 
+    ~PresentDump() {
+        if (writer_.joinable()) writer_.join();
+    }
     bool enabled() const { return interval_ != 0 || first_lit_interval_ != 0; }
     bool due(std::uint64_t frames_shown) const {
         const auto n = interval_.load();
@@ -325,9 +328,6 @@ private:
         return false;
     }
 
-    ~PresentDump() {
-        if (writer_.joinable()) writer_.join();
-    }
     std::filesystem::path dir_;
     std::atomic<std::uint64_t> interval_{0};
     std::filesystem::path first_lit_dir_;
