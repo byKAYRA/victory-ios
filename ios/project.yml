@@ -45,7 +45,7 @@ targets:
         ENABLE_BITCODE: "NO"
     dependencies:
       - framework: Frameworks/StikJIT.xcframework
-        embed: true
+        embed: false
       - sdk: Foundation.framework
 
   VictoryiOS:

@@ -52,6 +52,9 @@ workflows:
       - name: Package unsigned IPA with ad-hoc entitlements
         script: |
           APP="build/DerivedData/Build/Products/Release-iphoneos/VictoryiOS.app"
+          if [ -d "$APP/Frameworks/StikJIT.framework" ]; then
+            codesign --force --sign - "$APP/Frameworks/StikJIT.framework"
+          fi
           codesign --force --sign - --entitlements ios/VictoryMemoryHost/MemoryHost.entitlements "$APP/PlugIns/VictoryMemoryHost.appex"
           if [ -d "$APP/PlugIns/MadeiraJITHelper.appex" ]; then
             codesign --force --sign - "$APP/PlugIns/MadeiraJITHelper.appex"
