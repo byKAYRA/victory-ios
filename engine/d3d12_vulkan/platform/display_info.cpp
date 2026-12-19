@@ -24,7 +24,6 @@ std::uint32_t display_of_window(const void*) {
 }
 
 }  // namespace rthost
-#endif
 
 #else
 #include <CoreGraphics/CoreGraphics.h>
