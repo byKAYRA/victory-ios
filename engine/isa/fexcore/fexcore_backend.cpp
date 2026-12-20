@@ -629,15 +629,18 @@ gta6rt_status backend_init(const gta6rt_isa_config*) {
     g_cbret = at;
 
     auto hf = darwin_host_features();
+    fprintf(stderr, "[fex-trace] CreateNewContext\n");
     g_ctx = FEXCore::Context::Context::CreateNewContext(hf);
     g_ctx->SetSignalDelegator(&g_delegator);
     g_ctx->SetSyscallHandler(&g_syscalls);
     g_ctx->SetThunkHandler(&g_thunks);
+    fprintf(stderr, "[fex-trace] InitCore\n");
     if (!g_ctx->InitCore()) {
         log_line("fexcore init: FEXCore InitCore failed");
         g_ctx.reset();
         return GTA6RT_E_UNSUPPORTED;
     }
+    fprintf(stderr, "[fex-trace] InitCore ok, current_thread\n");
     g_cfg = g_delegator.GetConfig();
     auto& cs = g_gdt[FEXCore::Core::CPUState::DEFAULT_USER_CS];
     FEXCore::Core::CPUState::SetGDTBase(&cs, 0);
@@ -645,7 +648,9 @@ gta6rt_status backend_init(const gta6rt_isa_config*) {
     cs.L = 1;
     cs.D = 0;
     (void)current_thread();
+    fprintf(stderr, "[fex-trace] current_thread ok, install_signals\n");
     install_signals();
+    fprintf(stderr, "[fex-trace] install_signals ok\n");
     gta6rt_os_set_invoker(&os_invoke, nullptr);
     return GTA6RT_OK;
 }

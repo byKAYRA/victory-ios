@@ -981,14 +981,19 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IOLBF, 0);
     logf("gta6rt: arch=%s isa=%s pid=%d guest range reserved=%#zx", arch, gta6rt_isa_backend_name(), getpid(), g_guard_size);
 
+    fprintf(stderr, "[host-trace] install_alt_stack\n");
     install_alt_stack();
+    fprintf(stderr, "[host-trace] install_fatal_handlers\n");
     install_fatal_handlers();
+    fprintf(stderr, "[host-trace] os_install_fault_handler\n");
     if (gta6rt_status st = gta6rt_os_install_fault_handler(); st != GTA6RT_OK) logf("os fault handler: %s", gta6rt_status_name(st));
+    fprintf(stderr, "[host-trace] gta6rt_isa_init\n");
     gta6rt_isa_config cfg{};
     if (gta6rt_status st = gta6rt_isa_init(&cfg); st != GTA6RT_OK) {
         logf("isa_init: %s", gta6rt_status_name(st));
         return 1;
     }
+    fprintf(stderr, "[host-trace] gta6rt_isa_init ok\n");
     const uint64_t advertised = gta6rt_isa_advertised_features();
     logf("cpuid: advertised=%#" PRIx64 " policy=%#llx enforced=%d host_cpu.check_skipped=%d", advertised,
          static_cast<unsigned long long>(GTA6RT_CPUID_DEFAULT), gta6rt_isa_cpuid_enforced(), rt::host_cpu::check_skipped() ? 1 : 0);

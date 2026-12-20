@@ -1054,6 +1054,8 @@ void *ios_jit_alloc_rx_rw(size_t size, void **out_rw) {
     }
     pthread_mutex_unlock(&g_ios_jit_mu);
     if (out_rw) *out_rw = (void *)rw_addr;
+    jit_log("ios_jit_alloc_rx_rw: rx=%p rw=%p size=0x%zx cur=0x%x max=0x%x",
+            rx_ptr, (void *)rw_addr, size, (unsigned)cur_prot, (unsigned)max_prot);
     return rx_ptr;
 }
 

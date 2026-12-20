@@ -727,7 +727,10 @@ void Dispatcher::EmitDispatcher() {
 
   Start = reinterpret_cast<uint64_t>(DispatchPtr);
   End = GetCursorAddress<uint64_t>();
+  fprintf(stderr, "[fex-trace] Dispatcher emitted DispatchPtr=0x%llx End=0x%llx\n",
+          (unsigned long long)DispatchPtr, (unsigned long long)End);
   ClearICache(reinterpret_cast<void*>(DispatchPtr), End - reinterpret_cast<uint64_t>(DispatchPtr));
+  fprintf(stderr, "[fex-trace] Dispatcher ClearICache done\n");
 
   if (CTX->Config.BlockJITNaming()) {
     fextl::string Name = fextl::fmt::format("Dispatch_{}", FHU::Syscalls::gettid());
