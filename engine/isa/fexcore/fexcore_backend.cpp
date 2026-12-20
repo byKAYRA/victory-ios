@@ -484,6 +484,11 @@ void on_signal(int sig, siginfo_t* si, void* ucv) {
             r.n_params = 2;
             r.params[0] = is_write ? 1 : 0;
             r.params[1] = addr;
+            char dbg[160];
+            int dn = snprintf(dbg, sizeof dbg, "[isa] fault sig=%d host_pc=0x%llx esr=0x%x addr=0x%llx rip=0x%llx\n",
+                              sig, (unsigned long long)pc, (unsigned)mc->__es.__esr,
+                              (unsigned long long)addr, (unsigned long long)r.address);
+            if (dn > 0) write(2, dbg, (size_t)dn);
         }
     } else {
         log_signal_safe("[isa] FATAL: host SIGILL/SIGTRAP/SIGFPE inside FEX JIT code (FEX internal trap)\n");

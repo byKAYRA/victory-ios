@@ -1298,6 +1298,7 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_METAL_DEFAULTS", "off");
     ios_set_env("GTA6RT_METAL_FOOTPRINT_CAP_MB", "2400");
     ios_set_env("GTA6RT_METAL_MACHINE_GUARD_MB", "0");
+    ios_set_env("GTA6RT_FEX_TSO", "0");
     ios_set_env("GTA6RT_SOURCE_ROOT", package_dir);
     fprintf(stderr, "[gta6rt_ios_launch] env verified: title_mb=%s gpu=%s pool=%s metal_layer=%p\n",
             gta6rt_env_get("LEONIDA_TITLE_MEMORY_MB") ? gta6rt_env_get("LEONIDA_TITLE_MEMORY_MB") : "null",

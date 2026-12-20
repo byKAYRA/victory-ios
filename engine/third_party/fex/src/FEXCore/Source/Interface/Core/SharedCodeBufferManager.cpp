@@ -10,9 +10,16 @@
 #ifndef _WIN32
 #include <FEXCore/Utils/PrctlUtils.h>
 #endif
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 namespace FEXCore::CPU {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 64;
+#else
 static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 16;
+#endif
 // We don't want to move above 128MB atm because that means we will have to encode longer jumps
 static constexpr size_t MAX_CODE_SIZE = 1024 * 1024 * 128;
 
