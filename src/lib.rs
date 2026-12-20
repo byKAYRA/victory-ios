@@ -483,10 +483,18 @@ pub extern "C" fn victory_ios_unpack_vvfs(src_vvfs: *const c_char, dst_raw: *con
         if n == 0 {
             break;
         }
-        if out.write_all(&buf[..n]).is_err() {
+        if buf[..n].iter().all(|&b| b == 0) {
+            use std::io::Seek;
+            if out.seek(std::io::SeekFrom::Current(n as i64)).is_err() {
+                return false;
+            }
+        } else if out.write_all(&buf[..n]).is_err() {
             return false;
         }
         offset += n as u64;
+    }
+    if out.set_len(total).is_err() {
+        return false;
     }
     out.flush().is_ok()
 }

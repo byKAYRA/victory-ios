@@ -284,6 +284,18 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                 for (idx, srcUrl) in vvfsFiles.enumerated() {
                     let rawName = srcUrl.deletingPathExtension().lastPathComponent
                     let dstUrl = gameDir.appendingPathComponent(rawName)
+                    var expected: UInt64 = 0
+                    if let fh = try? FileHandle(forReadingFrom: srcUrl) {
+                        if let hdr = try? fh.read(upToCount: 32), hdr.count == 32 {
+                            expected = hdr.subdata(in: 16..<24).withUnsafeBytes { $0.loadUnaligned(as: UInt64.self) }
+                        }
+                        try? fh.close()
+                    }
+                    let have = ((try? fm.attributesOfItem(atPath: dstUrl.path)[.size]) as? NSNumber)?.uint64Value ?? 0
+                    if fm.fileExists(atPath: dstUrl.path) && have != expected {
+                        self.bootTrace("re-unpack \(rawName): have=\(have) expected=\(expected)")
+                        try? fm.removeItem(at: dstUrl)
+                    }
                     if !fm.fileExists(atPath: dstUrl.path) {
                         DispatchQueue.main.async {
                             self.peText = "\n  Unpacking (\(idx + 1)/\(vvfsFiles.count)): \(rawName)"
