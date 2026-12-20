@@ -1001,21 +1001,18 @@ typedef struct {
 static pthread_mutex_t g_ios_jit_mu = PTHREAD_MUTEX_INITIALIZER;
 static ios_jit_map_entry_t g_ios_jit_maps[IOS_JIT_MAX_REGIONS];
 static size_t g_ios_jit_map_count = 0;
+static bool g_ios_jit_detached = false;
 
 void *ios_jit_alloc_rx_rw(size_t size, void **out_rw) {
     size = align_to_page(size);
     if (!size) return NULL;
     mach_port_t task = mach_task_self();
 
-    void *rx_ptr = jit26_prepare_region(NULL, size);
+    void *rx_ptr = g_ios_jit_detached ? NULL : jit26_prepare_region(NULL, size);
     if (!rx_ptr) {
+        g_ios_jit_detached = true;
         JITRegion *reg = jit_region_create(size);
         if (!reg) return NULL;
-        void *prep = jit26_prepare_region(reg->rx_ptr, reg->size);
-        if (!prep) {
-            jit_region_destroy(reg);
-            return NULL;
-        }
         rx_ptr = reg->rx_ptr;
         void *rw_ptr = reg->rw_ptr;
         if (reg->mem_entry != MACH_PORT_NULL) {
@@ -1033,6 +1030,7 @@ void *ios_jit_alloc_rx_rw(size_t size, void **out_rw) {
         g_ios_jit_maps[g_ios_jit_map_count++] = (ios_jit_map_entry_t){
             (uintptr_t)rx_ptr, (uintptr_t)rw_ptr, size};
         pthread_mutex_unlock(&g_ios_jit_mu);
+        jit_log("ios_jit_alloc_rx_rw(dual-map): rx=%p rw=%p size=0x%zx", rx_ptr, rw_ptr, size);
         if (out_rw) *out_rw = rw_ptr;
         return rx_ptr;
     }
