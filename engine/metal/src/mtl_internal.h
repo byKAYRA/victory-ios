@@ -37,7 +37,12 @@ struct NativeFormat {
     FormatInfo info;
     bool swizzled = false;  // sampled through a swizzle view (B4G4R4A4 stored as ABGR4Unorm)
     MTLTextureSwizzleChannels swizzle = MTLTextureSwizzleChannelsDefault;
+    bool bc_decoded = false;  // iOS A15/Apple8 fallback: BC1-BC7 decoded to uncompressed texels on upload
+    std::uint32_t orig_dxgi = 0;
+    std::uint32_t decoded_bytes = 0;
 };
+void set_bc_supported(bool ok);
+bool bc_supported();
 bool native_format(std::uint32_t dxgi, NativeFormat& out);
 MTLVertexFormat vertex_format(std::uint32_t dxgi);
 float quantize_d24(float depth);

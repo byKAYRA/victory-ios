@@ -336,6 +336,11 @@ uint32_t call_handler(rec_t* rec, ctx_t* orig, dispatcher_context* d) {
     a.user = d;
     return static_cast<uint32_t>(seh_tramp_exception(&a));
 #else
+    if (pc_in_guest_image(d->language_handler)) {
+        return static_cast<uint32_t>(gta6rt_isa_call_guest4(
+            d->language_handler, reinterpret_cast<uint64_t>(rec), d->establisher_frame,
+            reinterpret_cast<uint64_t>(orig), reinterpret_cast<uint64_t>(d)));
+    }
     (void)rec;
     (void)orig;
     return kDispContinueSearch;
@@ -358,6 +363,11 @@ uint32_t call_unwind_handler(rec_t* rec, dispatcher_context* d) {
     a.user = d;
     return static_cast<uint32_t>(seh_tramp_unwind(&a));
 #else
+    if (pc_in_guest_image(d->language_handler)) {
+        return static_cast<uint32_t>(gta6rt_isa_call_guest4(
+            d->language_handler, reinterpret_cast<uint64_t>(rec), d->establisher_frame,
+            reinterpret_cast<uint64_t>(d->context_record), reinterpret_cast<uint64_t>(d)));
+    }
     (void)rec;
     return kDispContinueSearch;
 #endif
@@ -694,9 +704,6 @@ bool dispatch_exception(rec_t* rec, ctx_t* ctx) {
         }
         fatal_exception(rec, ctx, "SEH policy LOG_AND_ABORT", -2);
     }
-#if !defined(__x86_64__)
-    fatal_exception(rec, ctx, "frame-based dispatch is x86_64-only; arm64 build aborts", -2);
-#endif
     const uint32_t st = call_stack_handlers(rec, ctx);
     if (st == kStatusSuccess) {
         call_vectored(true, rec, ctx);
@@ -812,6 +819,10 @@ void restore_context(ctx_t* c, rec_t* rec) {
         a.a[0] = reinterpret_cast<uint64_t>(rec);
         a.frame_ctx = c;
         c->rip = seh_tramp_consolidate(&a);
+#else
+        if (verbose())
+            log("arm64 consolidate callback 0x%llx", static_cast<unsigned long long>(rec->params[0]));
+        c->rip = gta6rt_isa_call_guest4(rec->params[0], reinterpret_cast<uint64_t>(rec), 0, 0, 0);
 #endif
     }
     const uint32_t mx = c->mxcsr & 0xffffu;

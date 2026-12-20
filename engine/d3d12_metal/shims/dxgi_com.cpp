@@ -2,6 +2,7 @@
 #include "dxgi_com.h"
 #include "d3d12_stubs.h"
 #include "display_info.h"
+#include <gta6rt/com_thunk.h>
 
 
 #include <algorithm>
@@ -41,7 +42,7 @@ public:
     PrivateDataStore& operator=(const PrivateDataStore&) = delete;
     ~PrivateDataStore() {
         for (auto& entry : data_)
-            if (entry.object) entry.object->Release();
+            if (entry.object) rt::com_thunk::host_call_com<2, ULONG>(entry.object);
     }
 
     HRESULT get(REFGUID guid, UINT* size, void* data) {
@@ -56,7 +57,7 @@ public:
             }
             if (data) {
                 if (entry.object) {
-                    entry.object->AddRef();
+                    rt::com_thunk::host_call_com<1, ULONG>(entry.object);
                     std::memcpy(data, &entry.object, sizeof(IUnknown*));
                 } else {
                     std::memcpy(data, entry.bytes.data(), bytes);
@@ -82,7 +83,7 @@ public:
 
     HRESULT set_interface(REFGUID guid, const IUnknown* object) {
         IUnknown* held = const_cast<IUnknown*>(object);
-        if (held) held->AddRef();
+        if (held) rt::com_thunk::host_call_com<1, ULONG>(held);
         store(Entry{guid, {}, held}, held != nullptr);
         return S_OK;
     }
@@ -107,7 +108,7 @@ private:
             }
             if (keep) data_.push_back(std::move(entry));
         }
-        if (released) released->Release();
+        if (released) rt::com_thunk::host_call_com<2, ULONG>(released);
     }
 
     std::mutex mutex_;
@@ -307,11 +308,11 @@ void wait_for_vblank() {
 class Output final : public IDXGIOutput6 {
 public:
     Output(IDXGIAdapter* parent, DisplayInfo info) : parent_(parent), info_(info) {
-        if (parent_) parent_->AddRef();
+        if (parent_) rt::com_thunk::host_call_com<1, ULONG>(parent_);
     }
 
     ~Output() {
-        if (parent_) parent_->Release();
+        if (parent_) rt::com_thunk::host_call_com<2, ULONG>(parent_);
     }
 
     // IUnknown
@@ -342,7 +343,7 @@ public:
         if (!out) return E_POINTER;
         *out = nullptr;
         if (!parent_) return E_NOINTERFACE;
-        return parent_->QueryInterface(riid, out);
+        return rt::com_thunk::host_call_com<0, HRESULT>(parent_, riid, out);
     }
 
     // IDXGIOutput
@@ -489,14 +490,14 @@ LARGE_INTEGER umd_driver_version(LUID) { return LARGE_INTEGER{}; }
 class Adapter final : public IDXGIAdapter4 {
 public:
     Adapter(IDXGIFactory4* parent, leonida::gpu::Device* gpu) : parent_(parent), gpu_(gpu) {
-        if (parent_) parent_->AddRef();
+        if (parent_) rt::com_thunk::host_call_com<1, ULONG>(parent_);
         populate_desc();
         umd_version_ = umd_driver_version(desc_.AdapterLuid);
         reservations_ = adapter_reservation_state(desc_.AdapterLuid, gpu_);
     }
 
     ~Adapter() {
-        if (parent_) parent_->Release();
+        if (parent_) rt::com_thunk::host_call_com<2, ULONG>(parent_);
     }
 
     LUID luid() const { return desc_.AdapterLuid; }
@@ -535,7 +536,7 @@ public:
         if (!out) return E_POINTER;
         *out = nullptr;
         if (!parent_) return E_NOINTERFACE;
-        return parent_->QueryInterface(riid, out);
+        return rt::com_thunk::host_call_com<0, HRESULT>(parent_, riid, out);
     }
 
     // IDXGIAdapter
@@ -544,7 +545,9 @@ public:
         *out = nullptr;
         const std::vector<DisplayInfo> displays = enumerate_displays();
         if (index >= displays.size()) return DXGI_ERROR_NOT_FOUND;
-        *out = new Output(static_cast<IDXGIAdapter*>(this), displays[index]);
+        auto* output = new Output(static_cast<IDXGIAdapter*>(this), displays[index]);
+        rt::com_thunk::patch_object_vtable(output, 29, "IDXGIOutput6");
+        *out = static_cast<IDXGIOutput*>(output);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetDesc(DXGI_ADAPTER_DESC* desc) override {
@@ -737,6 +740,7 @@ public:
         *out = nullptr;
         if (index != 0) return DXGI_ERROR_NOT_FOUND;
         auto* adapter = new Adapter(this, &context_.gpu());
+        rt::com_thunk::patch_object_vtable(adapter, 19, "IDXGIAdapter4");
         *out = static_cast<IDXGIAdapter*>(adapter);
         return S_OK;
     }
@@ -790,6 +794,7 @@ public:
         *out = nullptr;
         if (index != 0) return DXGI_ERROR_NOT_FOUND;
         auto* adapter = new Adapter(this, &context_.gpu());
+        rt::com_thunk::patch_object_vtable(adapter, 19, "IDXGIAdapter4");
         *out = static_cast<IDXGIAdapter1*>(adapter);
         return S_OK;
     }
@@ -926,8 +931,9 @@ public:
             adapter->Release();
             return DXGI_ERROR_NOT_FOUND;
         }
-        const HRESULT hr = adapter->QueryInterface(riid, out);
-        adapter->Release();
+        const HRESULT hr = adapter->Adapter::QueryInterface(riid, out);
+        adapter->Adapter::Release();
+        if (SUCCEEDED(hr) && *out) rt::com_thunk::patch_object_vtable(*out, 19, "IDXGIAdapter4");
         return hr;
     }
     HRESULT STDMETHODCALLTYPE EnumWarpAdapter(REFIID, void**) override { return DXGI_ERROR_NOT_FOUND; }
@@ -953,8 +959,9 @@ public:
         *out = nullptr;
         if (index != 0) return DXGI_ERROR_NOT_FOUND;
         auto* adapter = new Adapter(this, &context_.gpu());
-        const HRESULT hr = adapter->QueryInterface(riid, out);
-        adapter->Release();
+        const HRESULT hr = adapter->Adapter::QueryInterface(riid, out);
+        adapter->Adapter::Release();
+        if (SUCCEEDED(hr) && *out) rt::com_thunk::patch_object_vtable(*out, 19, "IDXGIAdapter4");
         return hr;
     }
 
@@ -999,8 +1006,9 @@ HRESULT create_factory(leonida::MetalContext& context, REFIID riid, void** out) 
     if (!out) return E_POINTER;
     *out = nullptr;
     auto* factory = new Factory(context);
-    const HRESULT hr = factory->QueryInterface(riid, out);
-    factory->Release();
+    const HRESULT hr = factory->Factory::QueryInterface(riid, out);
+    factory->Factory::Release();
+    if (SUCCEEDED(hr) && *out) rt::com_thunk::patch_object_vtable(*out, 32, "IDXGIFactory7");
     return hr;
 }
 

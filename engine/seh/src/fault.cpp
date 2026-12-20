@@ -263,6 +263,49 @@ gta6rt_status gta6rt_seh_record_from_signal(int sig, const void* siginfo, const 
 }
 }
 
+#elif defined(__aarch64__)
+
+namespace seh {
+namespace {
+
+gta6rt_fault_action arm64_isa_fault_handler(gta6rt_x64_exception_record* rec, gta6rt_x64_context* ctx, void*) {
+    if (verbose())
+        log("arm64 guest fault 0x%08x at 0x%llx rsp 0x%llx", rec->code, static_cast<unsigned long long>(ctx->rip),
+            static_cast<unsigned long long>(ctx->rsp));
+    if (!pc_in_guest_image(ctx->rip)) return GTA6RT_FAULT_CONTINUE_SEARCH;
+    uint8_t insn[2] = {0, 0};
+    safe_read(ctx->rip, insn, 2);
+    if (insn[0] == 0xcd && insn[1] == 0x29) {
+        memset(rec, 0, sizeof *rec);
+        rec->code = kStatusStackBufferOverrun;
+        rec->flags = kNonContinuable;
+        rec->address = ctx->rip;
+        rec->n_params = 1;
+        rec->params[0] = ctx->rcx;
+    }
+    if (dispatch_exception(rec, ctx)) return GTA6RT_FAULT_RESUME;
+    return GTA6RT_FAULT_CONTINUE_SEARCH;
+}
+
+}  // namespace
+
+void register_isa_fault_handler() {
+    const gta6rt_status s = gta6rt_isa_set_guest_fault_handler(arm64_isa_fault_handler, nullptr);
+    if (s != GTA6RT_OK && verbose()) log("arm64 isa fault handler registration: status %d", s);
+}
+
+}  // namespace seh
+
+extern "C" {
+int gta6rt_seh_handle_signal(int, void*, void*) { return 0; }
+gta6rt_status gta6rt_seh_context_from_ucontext(const void*, gta6rt_x64_context*) { return GTA6RT_E_UNSUPPORTED; }
+gta6rt_status gta6rt_seh_context_to_ucontext(const gta6rt_x64_context*, void*) { return GTA6RT_E_UNSUPPORTED; }
+gta6rt_status gta6rt_seh_record_from_signal(int, const void*, const void*, gta6rt_x64_context*,
+                                            gta6rt_x64_exception_record*) {
+    return GTA6RT_E_UNSUPPORTED;
+}
+}
+
 #else
 
 namespace seh {

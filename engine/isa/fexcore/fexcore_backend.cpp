@@ -952,6 +952,32 @@ void gta6rt_isa_resume_guest_context(const gta6rt_x64_context* ctx) {
     gta6rt_fex_resume(ft->frame, g_cfg.AbsoluteLoopTopAddressFillSRA, ft->frame->ReturningStackLocation);
 }
 
+void gta6rt_isa_unwind_guest_context(const gta6rt_x64_context* ctx) {
+    FexThread* ft = t_ft;
+    if (!ft || !ctx) {
+        log_line("FATAL: gta6rt_isa_unwind_guest_context with no active thread/context");
+        abort();
+    }
+    if (ft->depth == 0) {
+        log_line("FATAL: gta6rt_isa_unwind_guest_context at depth 0");
+        abort();
+    }
+    uint32_t target_depth = ft->depth;
+    while (target_depth > 1 && ctx->rsp > ft->level_guest_rsp[target_depth - 1]) {
+        --target_depth;
+    }
+    if (target_depth < ft->depth) {
+        ft->frame->ReturningStackLocation = ft->level_ret_sp[target_depth];
+        ft->depth = target_depth;
+    }
+    while (ft->thunk_depth && ft->thunk_level[ft->thunk_depth - 1] >= target_depth) {
+        --ft->thunk_depth;
+    }
+    context_to_state(ft, ctx);
+    set_fpcr(guest_fpcr(ft));
+    gta6rt_fex_resume(ft->frame, g_cfg.AbsoluteLoopTopAddressFillSRA, ft->frame->ReturningStackLocation);
+}
+
 gta6rt_isa_backend gta6rt_isa_backend_id(void) {
     return GTA6RT_ISA_FEXCORE;
 }
@@ -1021,6 +1047,7 @@ gta6rt_status gta6rt_isa_call_guest(gta6rt_gva target, const gta6rt_guest_args* 
     }
     s.gregs[X::REG_RSP] = a + 8;
     ft->level_guest_rsp[ft->depth] = a + 8;
+    ft->level_ret_sp[ft->depth] = saved_level;
     ++ft->depth;
     const uint64_t host_fpcr = read_fpcr();
     set_fpcr(guest_fpcr(ft));

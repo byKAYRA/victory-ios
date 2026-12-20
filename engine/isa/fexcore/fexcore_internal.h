@@ -27,6 +27,7 @@ struct FexThread {
     uint32_t thunk_depth = 0;     // thunk handlers active on this thread (all host->guest levels)
     uint32_t thunk_level[64] = {};  // host->guest level (depth) of each active thunk handler
     uint64_t level_guest_rsp[64] = {};
+    uint64_t level_ret_sp[64] = {};
     bool pending = false;
     gta6rt_x64_exception_record pending_rec{};
 };

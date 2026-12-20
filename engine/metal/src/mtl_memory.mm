@@ -183,7 +183,7 @@ std::unique_ptr<gpu::Texture> MetalDevice::create_buffer_texture(gpu::Buffer* bu
     NativeFormat nf;
     if (!b || !native_format(desc.format, nf)) return fail("buffer and a mapped format");
     if (desc.dimension != TextureDimension::tex2d || desc.mip_levels > 1 || desc.samples > 1 || nf.info.block_dim > 1 ||
-        nf.info.depth)
+        nf.bc_decoded || nf.info.depth)
         return fail("linear textures are 2D, one mip, uncompressed colour");
     const NSUInteger align = [device_ minimumLinearTextureAlignmentForPixelFormat:nf.pixel];
     if (row_pitch % align || offset % align) return fail("row pitch and offset must be multiples of " + std::to_string(align));

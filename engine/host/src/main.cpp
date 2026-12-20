@@ -1343,6 +1343,17 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_METAL_MACHINE_GUARD_MB", "0");
     ios_set_env("GTA6RT_FEX_TSO", "0");
     ios_set_env("GTA6RT_SOURCE_ROOT", package_dir);
+    {
+        const std::string shader_manifest = std::string(package_dir) + "/shaders/manifest.tsv";
+        struct stat mst{};
+        if (stat(shader_manifest.c_str(), &mst) == 0 && mst.st_size > 0) {
+            ios_set_env("GTA6RT_METAL_SHADER_MANIFEST", shader_manifest.c_str());
+            fprintf(stderr, "[gta6rt_ios_launch] using shader manifest: %s (%llu bytes)\n",
+                    shader_manifest.c_str(), static_cast<unsigned long long>(mst.st_size));
+        } else {
+            fprintf(stderr, "[gta6rt_ios_launch] no shader manifest at %s\n", shader_manifest.c_str());
+        }
+    }
     fprintf(stderr, "[gta6rt_ios_launch] env verified: title_mb=%s gpu=%s pool=%s metal_layer=%p\n",
             gta6rt_env_get("LEONIDA_TITLE_MEMORY_MB") ? gta6rt_env_get("LEONIDA_TITLE_MEMORY_MB") : "null",
             gta6rt_env_get("GTA6RT_GPU") ? gta6rt_env_get("GTA6RT_GPU") : "null",

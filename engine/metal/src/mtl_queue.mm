@@ -1,4 +1,5 @@
 #include "mtl_internal.h"
+#include "bc_decode.h"
 
 #import <QuartzCore/QuartzCore.h>
 #include <mach/mach.h>
@@ -2717,16 +2718,50 @@ void Encoder::visit(const Cmd& cmd) {
         const NSUInteger z = volume ? k.layer : 0;
         if (c->to_texture) {
             discarded_.erase(k.texture);
-            [blit() copyFromBuffer:b->mtl()
-                       sourceOffset:k.offset
-                  sourceBytesPerRow:pitch
-                sourceBytesPerImage:std::size_t(pitch) * rows
-                         sourceSize:MTLSizeMake(w, h, 1)
-                          toTexture:t->mtl()
-                   destinationSlice:slice
-                   destinationLevel:k.mip
-                  destinationOrigin:MTLOriginMake(k.x, k.y, z)
-                            options:opt];
+            if (t->format().bc_decoded) {
+                if (b->mtl().storageMode == MTLStorageModePrivate) {
+                    static std::atomic<int> s_bc_priv{0};
+                    if (s_bc_priv.fetch_add(1, std::memory_order_relaxed) < 8)
+                        log("copy_buffer_to_texture: bc_decoded source buffer is private (skipped dxgi=%u %ux%u)",
+                            t->format().orig_dxgi, w, h);
+                    return;
+                }
+                const auto* src_ptr = static_cast<const std::uint8_t*>(b->mtl().contents) + k.offset;
+                const std::uint32_t bpp = t->format().decoded_bytes;
+                const std::uint32_t dst_pitch = (w * bpp + 255u) & ~255u;
+                const std::size_t dst_size = std::size_t(dst_pitch) * h;
+                id<MTLBuffer> tmp = [q_->device()->mtl() newBufferWithLength:dst_size options:MTLResourceStorageModeShared];
+                if (!tmp || !decode_bc_image(t->format().orig_dxgi, w, h, src_ptr, pitch,
+                                             static_cast<std::uint8_t*>(tmp.contents), dst_pitch)) {
+                    static std::atomic<int> s_bc_fail{0};
+                    if (s_bc_fail.fetch_add(1, std::memory_order_relaxed) < 8)
+                        log("copy_buffer_to_texture: software BC decode failed (dxgi=%u %ux%u pitch=%u)",
+                            t->format().orig_dxgi, w, h, pitch);
+                    return;
+                }
+                [blit() copyFromBuffer:tmp
+                          sourceOffset:0
+                     sourceBytesPerRow:dst_pitch
+                   sourceBytesPerImage:dst_size
+                            sourceSize:MTLSizeMake(w, h, 1)
+                             toTexture:t->mtl()
+                      destinationSlice:slice
+                      destinationLevel:k.mip
+                     destinationOrigin:MTLOriginMake(k.x, k.y, z)
+                               options:opt];
+                q_->device()->retire(tmp);
+            } else {
+                [blit() copyFromBuffer:b->mtl()
+                          sourceOffset:k.offset
+                     sourceBytesPerRow:pitch
+                   sourceBytesPerImage:std::size_t(pitch) * rows
+                            sourceSize:MTLSizeMake(w, h, 1)
+                             toTexture:t->mtl()
+                      destinationSlice:slice
+                      destinationLevel:k.mip
+                     destinationOrigin:MTLOriginMake(k.x, k.y, z)
+                               options:opt];
+            }
         } else {
             TitleWrites::get().note(b, k.offset, std::uint64_t(pitch) * rows, "copy_texture_to_buffer", 0,
                                     q_->last_serial() + 1, cb_);

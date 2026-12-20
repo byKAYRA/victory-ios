@@ -1,8 +1,10 @@
 #include "mtl_internal.h"
+#include "bc_decode.h"
 
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 namespace gta6rt::metal {
 
@@ -163,20 +165,34 @@ Status MetalTexture::write_region(std::uint32_t mip, std::uint32_t layer, std::u
                                   std::uint32_t width, std::uint32_t height, const void* data, std::uint32_t row_pitch) {
     if (texture_.storageMode == MTLStorageModePrivate) return Status::unsupported;
     if (!data || !width || !height) return Status::invalid_argument;
+    std::vector<std::uint8_t> decoded;
+    const void* upload_ptr = data;
+    std::uint32_t upload_pitch = row_pitch;
+    if (format_.bc_decoded) {
+        const std::uint32_t bpp = format_.decoded_bytes;
+        upload_pitch = width * bpp;
+        decoded.resize(std::size_t(upload_pitch) * height);
+        if (!decode_bc_image(format_.orig_dxgi, width, height,
+                             static_cast<const std::uint8_t*>(data), row_pitch,
+                             decoded.data(), upload_pitch)) {
+            return Status::unsupported;
+        }
+        upload_ptr = decoded.data();
+    }
     if (texture_.textureType == MTLTextureType3D) {
         [texture_ replaceRegion:MTLRegionMake3D(x, y, layer, width, height, 1)
                     mipmapLevel:mip
                           slice:0
-                      withBytes:data
-                    bytesPerRow:row_pitch
-                  bytesPerImage:std::size_t(row_pitch) * height];
+                      withBytes:upload_ptr
+                    bytesPerRow:upload_pitch
+                  bytesPerImage:std::size_t(upload_pitch) * height];
         return Status::ok;
     }
     [texture_ replaceRegion:MTLRegionMake2D(x, y, width, height)
                 mipmapLevel:mip
                       slice:layer
-                  withBytes:data
-                bytesPerRow:row_pitch
+                  withBytes:upload_ptr
+                bytesPerRow:upload_pitch
               bytesPerImage:0];
     return Status::ok;
 }

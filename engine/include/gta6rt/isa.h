@@ -303,5 +303,8 @@ gta6rt_status gta6rt_isa_make_native_thunk(const gta6rt_thunk_desc* desc, const 
  * it logs and aborts. Does not return. */
 gta6rt_status gta6rt_isa_capture_guest_context(gta6rt_x64_context* out);
 void gta6rt_isa_resume_guest_context(const gta6rt_x64_context* ctx) __attribute__((noreturn));
+/* Unwinds active host->guest callbacks down to the frame covering ctx->rsp and resumes guest at ctx.
+ * Intended for SEH RtlUnwindEx / RtlRestoreContext on arm64 (fexcore). */
+void gta6rt_isa_unwind_guest_context(const gta6rt_x64_context* ctx) __attribute__((noreturn));
 
 GTA6RT_API_END

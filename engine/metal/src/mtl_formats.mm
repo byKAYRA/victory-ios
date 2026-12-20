@@ -1,10 +1,14 @@
 #include "mtl_internal.h"
+#include "bc_decode.h"
 
+#include <atomic>
 #include <cmath>
 
 namespace gta6rt::metal {
 
 namespace {
+
+std::atomic<bool> g_bc_supported{true};
 
 struct Row {
     std::uint32_t dxgi;
@@ -92,6 +96,9 @@ const Row kRows[] = {
 
 }  // namespace
 
+void set_bc_supported(bool ok) { g_bc_supported.store(ok, std::memory_order_relaxed); }
+bool bc_supported() { return g_bc_supported.load(std::memory_order_relaxed); }
+
 bool native_format(std::uint32_t dxgi, NativeFormat& out) {
     for (const Row& r : kRows) {
         if (r.dxgi != dxgi) continue;
@@ -105,6 +112,26 @@ bool native_format(std::uint32_t dxgi, NativeFormat& out) {
         out.info.emulated = r.emulated;
         out.info.name = r.name;
         out.info.note = r.note;
+        out.bc_decoded = false;
+        out.orig_dxgi = r.dxgi;
+        out.decoded_bytes = r.bytes;
+        if (!bc_supported() && is_bc_dxgi_format(r.dxgi)) {
+            switch (r.dxgi) {
+            case 71: case 74: case 77: case 98: out.pixel = MTLPixelFormatRGBA8Unorm; break;
+            case 72: case 75: case 78: case 99: out.pixel = MTLPixelFormatRGBA8Unorm_sRGB; break;
+            case 80: out.pixel = MTLPixelFormatR8Unorm; break;
+            case 81: out.pixel = MTLPixelFormatR8Snorm; break;
+            case 83: out.pixel = MTLPixelFormatRG8Unorm; break;
+            case 84: out.pixel = MTLPixelFormatRG8Snorm; break;
+            case 95: case 96: out.pixel = MTLPixelFormatRGBA16Float; break;
+            default: break;
+            }
+            out.info.native = std::uint32_t(out.pixel);
+            out.info.emulated = true;
+            out.info.note = "software BC1-BC7 decode (no hardware BC on this GPU)";
+            out.bc_decoded = true;
+            out.decoded_bytes = bc_decoded_bytes_per_pixel(r.dxgi);
+        }
         out.swizzled = r.dxgi == format::b4g4r4a4_unorm;
         if (out.swizzled)
             out.swizzle = MTLTextureSwizzleChannelsMake(MTLTextureSwizzleGreen, MTLTextureSwizzleBlue,

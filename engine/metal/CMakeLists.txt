@@ -40,7 +40,7 @@ set(_metal_mm
   src/mtl_formats.mm
   src/mtl_memory.mm
   src/mtl_present.mm)
-add_library(gta6rt_metal STATIC ${_metal_mm} src/rect_list.cpp src/msl_rewrite.cpp)
+add_library(gta6rt_metal STATIC ${_metal_mm} src/rect_list.cpp src/msl_rewrite.cpp src/bc_decode.cpp)
 set_source_files_properties(${_metal_mm} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_include_directories(gta6rt_metal PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_include_directories(gta6rt_metal PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../hud/include")

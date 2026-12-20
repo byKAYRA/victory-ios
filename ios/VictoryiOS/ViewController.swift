@@ -279,39 +279,61 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             try? fm.createDirectory(at: gameDir, withIntermediateDirectories: true)
             try? fm.createDirectory(at: runDir, withIntermediateDirectories: true)
 
-            if let items = try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil) {
-                let vvfsFiles = items.filter { $0.pathExtension.lowercased() == "vvfs" }
-                for (idx, srcUrl) in vvfsFiles.enumerated() {
-                    let rawName = srcUrl.deletingPathExtension().lastPathComponent
-                    let dstUrl = gameDir.appendingPathComponent(rawName)
-                    var expected: UInt64 = 0
-                    if let fh = try? FileHandle(forReadingFrom: srcUrl) {
-                        if let hdr = try? fh.read(upToCount: 32), hdr.count == 32 {
-                            expected = hdr.subdata(in: 16..<24).withUnsafeBytes { $0.loadUnaligned(as: UInt64.self) }
+            var vvfsByName: [String: (url: URL, expected: UInt64, validHdr: Bool)] = [:]
+            let scanDirs = [docs, gameDir]
+            for dir in scanDirs {
+                if let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                    for srcUrl in items where srcUrl.pathExtension.lowercased() == "vvfs" {
+                        let rawName = srcUrl.deletingPathExtension().lastPathComponent
+                        var expected: UInt64 = 0
+                        var validHdr = false
+                        if let fh = try? FileHandle(forReadingFrom: srcUrl) {
+                            if let hdr = try? fh.read(upToCount: 32), hdr.count == 32 {
+                                let magic = String(data: hdr.subdata(in: 0..<8), encoding: .ascii) ?? ""
+                                let cs = hdr.subdata(in: 8..<12).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+                                let algo = hdr.subdata(in: 12..<16).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+                                expected = hdr.subdata(in: 16..<24).withUnsafeBytes { $0.loadUnaligned(as: UInt64.self) }
+                                validHdr = (magic == "VVFS0001" && cs == 65536 && algo == 1)
+                            }
+                            try? fh.close()
                         }
-                        try? fh.close()
-                    }
-                    let have = ((try? fm.attributesOfItem(atPath: dstUrl.path)[.size]) as? NSNumber)?.uint64Value ?? 0
-                    if fm.fileExists(atPath: dstUrl.path) && have != expected {
-                        self.bootTrace("re-unpack \(rawName): have=\(have) expected=\(expected)")
-                        try? fm.removeItem(at: dstUrl)
-                    }
-                    if !fm.fileExists(atPath: dstUrl.path) {
-                        DispatchQueue.main.async {
-                            self.peText = "\n  Unpacking (\(idx + 1)/\(vvfsFiles.count)): \(rawName)"
-                            self.refreshLabel()
+                        if let existing = vvfsByName[rawName], existing.validHdr && !validHdr {
+                            continue
                         }
-                        let tmpUrl = dstUrl.appendingPathExtension("tmp")
+                        vvfsByName[rawName] = (srcUrl, expected, validHdr)
+                    }
+                }
+            }
+            let vvfsEntries = vvfsByName.sorted { $0.key < $1.key }
+            for (idx, entry) in vvfsEntries.enumerated() {
+                let rawName = entry.key
+                let srcUrl = entry.value.url
+                let expected = entry.value.expected
+                let dstUrl = gameDir.appendingPathComponent(rawName)
+                if !entry.value.validHdr {
+                    self.bootTrace("skip invalid vvfs header: \(srcUrl.lastPathComponent) expected=\(expected)")
+                    continue
+                }
+                let have = ((try? fm.attributesOfItem(atPath: dstUrl.path)[.size]) as? NSNumber)?.uint64Value ?? 0
+                if fm.fileExists(atPath: dstUrl.path) && (have != expected || (expected > 0 && have == 0)) {
+                    self.bootTrace("re-unpack \(rawName): have=\(have) expected=\(expected) from=\(srcUrl.path)")
+                    try? fm.removeItem(at: dstUrl)
+                }
+                if !fm.fileExists(atPath: dstUrl.path) {
+                    DispatchQueue.main.async {
+                        self.peText = "\n  Unpacking (\(idx + 1)/\(vvfsEntries.count)): \(rawName)"
+                        self.refreshLabel()
+                    }
+                    let tmpUrl = dstUrl.appendingPathExtension("tmp")
+                    try? fm.removeItem(at: tmpUrl)
+                    let ok = victory_ios_unpack_vvfs(srcUrl.path, tmpUrl.path)
+                    if ok {
+                        try? fm.moveItem(at: tmpUrl, to: dstUrl)
+                        let sz = ((try? fm.attributesOfItem(atPath: dstUrl.path)[.size]) as? NSNumber)?.uint64Value ?? 0
+                        self.bootTrace("unpack ok: \(rawName) bytes=\(sz)")
+                    } else {
                         try? fm.removeItem(at: tmpUrl)
-                        let ok = victory_ios_unpack_vvfs(srcUrl.path, tmpUrl.path)
-                        if ok {
-                            try? fm.moveItem(at: tmpUrl, to: dstUrl)
-                            let sz = ((try? fm.attributesOfItem(atPath: dstUrl.path)[.size]) as? NSNumber)?.uint64Value ?? 0
-                            self.bootTrace("unpack ok: \(rawName) bytes=\(sz)")
-                        } else {
-                            try? fm.removeItem(at: tmpUrl)
-                            self.bootTrace("unpack FAILED: \(rawName)")
-                        }
+                        self.bootTrace("unpack FAILED: \(rawName)")
                     }
                 }
             }

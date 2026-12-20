@@ -481,6 +481,7 @@ void MetalDevice::probe_caps() {
     {
         bool bc_ok = false;
         if (@available(iOS 16.4, *)) bc_ok = device_.supportsBCTextureCompression;
+        set_bc_supported(bc_ok);
         std::fprintf(stderr,
                      "[rt] metal: iOS caps name='%s' apple7=%d apple8=%d apple9=%d metal3=%d bc=%d bary=%d "
                      "mesh=%d arg_tier=%d unified=%d max_buf=%lluMB rec_ws=%lluMB page=%llu residency=%d\n",
@@ -1088,14 +1089,23 @@ std::unique_ptr<gpu::Texture> MetalDevice::create_texture_view(gpu::Texture* tex
             if (base.pixelFormat != MTLPixelFormatDepth32Float_Stencil8 || !(base.usage & MTLTextureUsagePixelFormatView))
                 return fail("a stencil view needs a Depth32Float_Stencil8 texture made with pixel-format views");
         } else if (compressed) {
-            static const std::pair<MTLPixelFormat, MTLPixelFormat> twins[] = {
-                {MTLPixelFormatBC1_RGBA, MTLPixelFormatBC1_RGBA_sRGB}, {MTLPixelFormatBC2_RGBA, MTLPixelFormatBC2_RGBA_sRGB},
-                {MTLPixelFormatBC3_RGBA, MTLPixelFormatBC3_RGBA_sRGB}, {MTLPixelFormatBC7_RGBAUnorm, MTLPixelFormatBC7_RGBAUnorm_sRGB}};
-            bool twin = false;
-            for (const auto& [a, b] : twins)
-                twin |= (base.pixelFormat == a && nf.pixel == b) || (base.pixelFormat == b && nf.pixel == a);
-            if (!twin) return fail("a block-compressed texture views only as its own format or its sRGB twin");
-        } else if (!src.info.depth && !nf.info.depth && src.info.block_bytes != nf.info.block_bytes) {
+            if (src.bc_decoded && nf.bc_decoded) {
+                static const std::pair<MTLPixelFormat, MTLPixelFormat> twins[] = {
+                    {MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA8Unorm_sRGB}};
+                bool twin = false;
+                for (const auto& [a, b] : twins)
+                    twin |= (base.pixelFormat == a && nf.pixel == b) || (base.pixelFormat == b && nf.pixel == a);
+                if (!twin) return fail("a block-compressed texture views only as its own format or its sRGB twin");
+            } else {
+                static const std::pair<MTLPixelFormat, MTLPixelFormat> twins[] = {
+                    {MTLPixelFormatBC1_RGBA, MTLPixelFormatBC1_RGBA_sRGB}, {MTLPixelFormatBC2_RGBA, MTLPixelFormatBC2_RGBA_sRGB},
+                    {MTLPixelFormatBC3_RGBA, MTLPixelFormatBC3_RGBA_sRGB}, {MTLPixelFormatBC7_RGBAUnorm, MTLPixelFormatBC7_RGBAUnorm_sRGB}};
+                bool twin = false;
+                for (const auto& [a, b] : twins)
+                    twin |= (base.pixelFormat == a && nf.pixel == b) || (base.pixelFormat == b && nf.pixel == a);
+                if (!twin) return fail("a block-compressed texture views only as its own format or its sRGB twin");
+            }
+        } else if (!src.info.depth && !nf.info.depth && src.decoded_bytes != nf.decoded_bytes) {
             return fail("a view of another format needs the texture's texel size");
         }
     }
