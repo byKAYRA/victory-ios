@@ -1206,8 +1206,8 @@ private:
                         e.timing.inflate + e.timing.bcpack + e.timing.copy + e.timing.unshuffle, prepared ? "pool" : "inline", window_seen_,
                         int(e.cancelled));
                 static std::atomic<uint32_t> s_ds_ok_log{0};
-                const bool log_ok = SUCCEEDED(hr) && s_ds_ok_log.fetch_add(1, std::memory_order_relaxed) < 64;
-                if (FAILED(hr) || log_ok || leonida::dstorage::trace_enabled()) {
+                if (FAILED(hr) || leonida::dstorage::trace_enabled() ||
+                    (SUCCEEDED(hr) && s_ds_ok_log.fetch_add(1, std::memory_order_relaxed) < 64)) {
                     const auto& r = e.request;
                     const auto o = r.Options.AsUINT64;
                     const bool pages = (o & options::kDestinationPages) != 0;
