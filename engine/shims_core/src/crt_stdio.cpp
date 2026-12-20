@@ -1,4 +1,5 @@
 // UCRT stdio imports. The guest's FILE* is the host's: the title only passes it back to these functions.
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -7,6 +8,8 @@
 #include <map>
 #include <mutex>
 #include <string>
+
+#include <gta6rt/os.h>
 
 #include "file_system.h"
 #include "printf_engine.h"
@@ -56,10 +59,23 @@ FILE* open_guest(const std::string& path, const char* mode) {
     const std::string hm = host_mode(mode, writes, keeps);
     const fs::HostPath hp = writes ? fs::crt_write_path(path, keeps) : fs::crt_read_path(path);
     if (hp.error) {
+        static std::atomic<uint32_t> s_fp_miss{0};
+        if (s_fp_miss.fetch_add(1, std::memory_order_relaxed) < 64)
+            gta6rt_log(GTA6RT_LOG_WARN, "fs", "fopen(%s, %s) path error=%u", path.c_str(), mode, hp.error);
         errno = hp.error == 3 || hp.error == 2 ? ENOENT : EACCES;
         return nullptr;
     }
-    return ::fopen(hp.path.c_str(), hm.c_str());
+    FILE* f = ::fopen(hp.path.c_str(), hm.c_str());
+    if (!f) {
+        static std::atomic<uint32_t> s_fp_fail{0};
+        if (s_fp_fail.fetch_add(1, std::memory_order_relaxed) < 64)
+            gta6rt_log(GTA6RT_LOG_WARN, "fs", "fopen(%s, %s) failed errno=%d", path.c_str(), mode, errno);
+    } else {
+        static std::atomic<uint32_t> s_fp_ok{0};
+        if (s_fp_ok.fetch_add(1, std::memory_order_relaxed) < 16)
+            gta6rt_log(GTA6RT_LOG_INFO, "fs", "fopen(%s, %s) ok", path.c_str(), mode);
+    }
+    return f;
 }
 
 FILE* WINAPI w_fopen(const char* path, const char* mode) {

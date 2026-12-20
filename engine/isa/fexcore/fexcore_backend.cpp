@@ -376,6 +376,27 @@ void record_from_sync_fault(FexThread* ft, gta6rt_x64_exception_record* r) {
     r->code = 0xC000001D;
 }
 
+void dump_mem_qwords(const char* label, uint64_t addr, size_t count) {
+    if (addr < 0x10000 || count == 0 || count > 32) return;
+    uint64_t vals[32]{};
+    mach_vm_size_t got = 0;
+    const kern_return_t kr = mach_vm_read_overwrite(
+        mach_task_self(), static_cast<mach_vm_address_t>(addr),
+        static_cast<mach_vm_size_t>(count * sizeof(uint64_t)),
+        reinterpret_cast<mach_vm_address_t>(vals), &got);
+    if (kr != KERN_SUCCESS || got < sizeof(uint64_t)) {
+        fprintf(stderr, "[isa]   %s @ %016llx: <unreadable kr=%d>\n", label, (unsigned long long)addr, kr);
+        return;
+    }
+    const size_t n = static_cast<size_t>(got / sizeof(uint64_t));
+    for (size_t i = 0; i < n; i += 4) {
+        fprintf(stderr, "[isa]   %s+0x%02zx (%016llx):", label, i * 8, (unsigned long long)(addr + i * 8));
+        for (size_t j = 0; j < 4 && i + j < n; ++j)
+            fprintf(stderr, " %016llx", (unsigned long long)vals[i + j]);
+        fprintf(stderr, "\n");
+    }
+}
+
 void dump_context(const char* why, const gta6rt_x64_exception_record* r, const gta6rt_x64_context* c) {
     fprintf(stderr,
             "[isa] %s: exception 0x%08x at 0x%llx (params %u: 0x%llx 0x%llx)\n"
@@ -390,6 +411,12 @@ void dump_context(const char* why, const gta6rt_x64_exception_record* r, const g
             (unsigned long long)c->r8, (unsigned long long)c->r9, (unsigned long long)c->r10,
             (unsigned long long)c->r11, (unsigned long long)c->r12, (unsigned long long)c->r13,
             (unsigned long long)c->r14, (unsigned long long)c->r15, (unsigned long long)c->rip, c->eflags);
+    dump_mem_qwords("rsp-0x80", c->rsp - 0x80, 16);
+    dump_mem_qwords("rsp", c->rsp, 16);
+    dump_mem_qwords("rsi", c->rsi, 16);
+    dump_mem_qwords("rdi", c->rdi, 16);
+    dump_mem_qwords("rbx", c->rbx, 8);
+    dump_mem_qwords("r14", c->r14, 8);
 }
 
 // ---- host signals raised by JIT code ------------------------------------------------------------------

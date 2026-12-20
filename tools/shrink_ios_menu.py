@@ -108,7 +108,7 @@ def pack_vvfs(src_path: Path, dst_path: Path, elide_movies: bool = False) -> tup
             cur_offset += comp_len
 
         fout.seek(0)
-        fout.write(struct.pack("<8sIIQQ", VVFS_MAGIC, ALGO_ZLIB, CHUNK_SIZE, raw_size, n_chunks))
+        fout.write(struct.pack("<8sIIQQ", VVFS_MAGIC, CHUNK_SIZE, ALGO_ZLIB, raw_size, n_chunks))
         for off, comp_len, raw_len in entries:
             fout.write(struct.pack("<QII", off, comp_len, raw_len))
 

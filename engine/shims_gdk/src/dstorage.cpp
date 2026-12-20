@@ -1205,7 +1205,9 @@ private:
                         static_cast<unsigned long long>(leonida::dstorage::shapes::now_us() - e.enqueued_us), e.timing.read,
                         e.timing.inflate + e.timing.bcpack + e.timing.copy + e.timing.unshuffle, prepared ? "pool" : "inline", window_seen_,
                         int(e.cancelled));
-                if (FAILED(hr) || leonida::dstorage::trace_enabled()) {
+                static std::atomic<uint32_t> s_ds_ok_log{0};
+                const bool log_ok = SUCCEEDED(hr) && s_ds_ok_log.fetch_add(1, std::memory_order_relaxed) < 64;
+                if (FAILED(hr) || log_ok || leonida::dstorage::trace_enabled()) {
                     const auto& r = e.request;
                     const auto o = r.Options.AsUINT64;
                     const bool pages = (o & options::kDestinationPages) != 0;
@@ -1749,14 +1751,22 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE OpenFile(const WCHAR* path, REFIID riid, void** ppv) override {
+        static std::atomic<uint32_t> s_open_log{0};
+        const bool do_log = s_open_log.fetch_add(1, std::memory_order_relaxed) < 64;
+        const std::string utf8 = path ? rt::gdk::to_utf8(path) : "<null>";
         if (!ppv) return bad_call("IDStorageFactoryX::OpenFile", E_POINTER, "null ppv");
         *ppv = nullptr;
         if (!path || !*path) return bad_call("IDStorageFactoryX::OpenFile", E_INVALIDARG, "null or empty path");
-        if (!iid_policy().accept_creating(riid, Kind::File, "IDStorageFactoryX::OpenFile")) return E_NOINTERFACE;
+        if (!iid_policy().accept_creating(riid, Kind::File, "IDStorageFactoryX::OpenFile")) {
+            if (do_log) std::fprintf(stderr, "[rt] dstorage: OpenFile(%s) -> E_NOINTERFACE\n", utf8.c_str());
+            return E_NOINTERFACE;
+        }
         const HANDLE h = open_title_file(path);
         if (h == INVALID_HANDLE_VALUE) {
             const DWORD error = GetLastError();
-            return HRESULT_FROM_WIN32(error ? error : ERROR_FILE_NOT_FOUND);
+            const HRESULT hr = HRESULT_FROM_WIN32(error ? error : ERROR_FILE_NOT_FOUND);
+            if (do_log) std::fprintf(stderr, "[rt] dstorage: OpenFile(%s) failed hr=0x%08x\n", utf8.c_str(), static_cast<unsigned>(hr));
+            return hr;
         }
         File* f = new (std::nothrow) File(h, path);
         if (!f) {
@@ -1765,6 +1775,7 @@ public:
         }
         rt::com_thunk::patch_object_vtable(f, 5, "IDStorageFileX");
         *ppv = static_cast<IDStorageFileX*>(f);
+        if (do_log) std::fprintf(stderr, "[rt] dstorage: OpenFile(%s) -> S_OK fd=%d\n", utf8.c_str(), f->native_fd());
         return S_OK;
     }
 
@@ -1814,16 +1825,29 @@ public:
 
 private:
     HRESULT create_queue(const DSTORAGE_QUEUE_DESC1& desc, REFIID riid, void** ppv, const char* caller) {
-        if (const HRESULT hr = validate_queue_desc(desc); FAILED(hr)) return bad_call(caller, hr, "invalid queue desc");
-        if (!iid_policy().accept_creating(riid, Kind::Queue, caller)) return E_NOINTERFACE;
+        static std::atomic<uint32_t> s_q_log{0};
+        const bool do_log = s_q_log.fetch_add(1, std::memory_order_relaxed) < 16;
+        if (const HRESULT hr = validate_queue_desc(desc); FAILED(hr)) {
+            if (do_log) std::fprintf(stderr, "[rt] dstorage: %s src=%llu cap=%u prio=%d failed hr=0x%08x\n",
+                                     caller, static_cast<unsigned long long>(desc.SourceType), unsigned(desc.Capacity), int(desc.Priority), static_cast<unsigned>(hr));
+            return bad_call(caller, hr, "invalid queue desc");
+        }
+        if (!iid_policy().accept_creating(riid, Kind::Queue, caller)) {
+            if (do_log) std::fprintf(stderr, "[rt] dstorage: %s -> E_NOINTERFACE\n", caller);
+            return E_NOINTERFACE;
+        }
         auto* q = new (std::nothrow) Queue(desc);
         if (!q) return E_OUTOFMEMORY;
         if (!q->start()) {
             q->Queue::Release();
+            if (do_log) std::fprintf(stderr, "[rt] dstorage: %s start failed E_OUTOFMEMORY\n", caller);
             return E_OUTOFMEMORY;
         }
         rt::com_thunk::patch_object_vtable(q, 14, "IDStorageQueueX2");
         *ppv = static_cast<IDStorageQueueX2*>(q);
+        if (do_log) std::fprintf(stderr, "[rt] dstorage: %s src=%llu cap=%u prio=%d name=%s -> S_OK obj=%p\n",
+                                 caller, static_cast<unsigned long long>(desc.SourceType), unsigned(desc.Capacity),
+                                 int(desc.Priority), desc.Name ? desc.Name : "-", static_cast<void*>(q));
         return S_OK;
     }
 

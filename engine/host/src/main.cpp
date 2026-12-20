@@ -1272,6 +1272,43 @@ static void ios_set_env(const char* k, const char* v) {
     gta6rt_env_set(k, v);
 }
 
+static void ios_list_tree(const char* tag, const std::string& dir, const std::string& rel, int depth, int& shown, int& total, int limit) {
+    if (depth > 6) return;
+    DIR* d = opendir(dir.c_str());
+    if (!d) {
+        if (depth == 0) fprintf(stderr, "[%s] <opendir failed errno=%d> %s\n", tag, errno, dir.c_str());
+        return;
+    }
+    std::vector<std::string> names;
+    while (struct dirent* e = readdir(d)) {
+        const char* n = e->d_name;
+        if (!n || (n[0] == '.' && (n[1] == '\0' || (n[1] == '.' && n[2] == '\0')))) continue;
+        names.emplace_back(n);
+    }
+    closedir(d);
+    std::sort(names.begin(), names.end());
+    for (const auto& name : names) {
+        const std::string full = dir + "/" + name;
+        const std::string child_rel = rel.empty() ? name : (rel + "/" + name);
+        struct stat st{};
+        if (stat(full.c_str(), &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (shown < limit) {
+                fprintf(stderr, "[%s] DIR  %s/\n", tag, child_rel.c_str());
+                ++shown;
+            }
+            ++total;
+            ios_list_tree(tag, full, child_rel, depth + 1, shown, total, limit);
+        } else {
+            ++total;
+            if (shown < limit) {
+                fprintf(stderr, "[%s] %12llu  %s\n", tag, static_cast<unsigned long long>(st.st_size), child_rel.c_str());
+                ++shown;
+            }
+        }
+    }
+}
+
 extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, const char* run_dir, void* metal_layer) {
     if (!exe_path || !package_dir || !run_dir) return 2;
     {
@@ -1284,6 +1321,12 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
         fprintf(stderr, "[gta6rt_ios_launch] exe=%s package=%s run=%s avail_mb=%llu\n",
                 exe_path, package_dir, run_dir,
                 static_cast<unsigned long long>(os_proc_available_memory() >> 20));
+        int shown = 0, total = 0;
+        ios_list_tree("ios-files", package_dir, "", 0, shown, total, 200);
+        fprintf(stderr, "[ios-files] total=%d (shown=%d)\n", total, shown);
+        int rshown = 0, rtotal = 0;
+        ios_list_tree("ios-run", run_dir, "", 0, rshown, rtotal, 40);
+        fprintf(stderr, "[ios-run] total=%d (shown=%d)\n", rtotal, rshown);
     }
     gta6rt_metal_ios_set_layer(metal_layer);
     gta6rt_ios_set_window_layer(metal_layer);

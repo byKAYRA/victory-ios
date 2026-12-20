@@ -631,16 +631,21 @@ HANDLE WINAPI create_file_w(const char16_t* name, DWORD access, DWORD share, voi
     const Target t = open_target(guest, access, disposition);
     if (t.error) {
         static std::atomic<uint32_t> s_fs_warn{0};
-        const auto level = (s_fs_warn.fetch_add(1, std::memory_order_relaxed) < 32) ? GTA6RT_LOG_WARN : GTA6RT_LOG_DEBUG;
-        gta6rt_log(level, "fs", "CreateFileW(%s) failed: %u", guest.c_str(), t.error);
+        const auto level = (s_fs_warn.fetch_add(1, std::memory_order_relaxed) < 64) ? GTA6RT_LOG_WARN : GTA6RT_LOG_DEBUG;
+        gta6rt_log(level, "fs", "CreateFileW(%s, acc=0x%x, disp=%u) failed: %u", guest.c_str(), access, disposition, t.error);
         gta6rt_last_error_set(t.error);
         return INVALID_HANDLE_VALUE;
     }
     HANDLE h = open_host_file(t.path, access, disposition, flags);
     if (h == INVALID_HANDLE_VALUE) {
         static std::atomic<uint32_t> s_fs_warn2{0};
-        const auto level = (s_fs_warn2.fetch_add(1, std::memory_order_relaxed) < 32) ? GTA6RT_LOG_WARN : GTA6RT_LOG_DEBUG;
-        gta6rt_log(level, "fs", "CreateFileW(%s) failed: %u", guest.c_str(), gta6rt_last_error_get());
+        const auto level = (s_fs_warn2.fetch_add(1, std::memory_order_relaxed) < 64) ? GTA6RT_LOG_WARN : GTA6RT_LOG_DEBUG;
+        gta6rt_log(level, "fs", "CreateFileW(%s, acc=0x%x, disp=%u) failed: %u", guest.c_str(), access, disposition, gta6rt_last_error_get());
+    } else {
+        static std::atomic<uint32_t> s_fs_ok{0};
+        if (s_fs_ok.fetch_add(1, std::memory_order_relaxed) < 64) {
+            gta6rt_log(GTA6RT_LOG_INFO, "fs", "CreateFileW(%s, acc=0x%x, disp=%u) ok", guest.c_str(), access, disposition);
+        }
     }
     return h;
 }
@@ -1192,6 +1197,9 @@ DWORD WINAPI get_file_attributes_w(const char16_t* name) {
     if (p.kind == Parsed::Console && p.parts.empty()) return FILE_ATTRIBUTE_DIRECTORY;
     const Target t = read_target(guest);
     if (t.error) {
+        static std::atomic<uint32_t> s_ga_warn{0};
+        if (s_ga_warn.fetch_add(1, std::memory_order_relaxed) < 64)
+            gta6rt_log(GTA6RT_LOG_WARN, "fs", "GetFileAttributesW(%s) failed: %u", guest.c_str(), t.error);
         gta6rt_last_error_set(t.error);
         return INVALID_FILE_ATTRIBUTES;
     }
@@ -1200,8 +1208,17 @@ DWORD WINAPI get_file_attributes_w(const char16_t* name) {
         const int e = errno;
         std::string parent = std::filesystem::path(t.path).parent_path().string();
         struct stat pst;
-        gta6rt_last_error_set(e == ENOENT && !parent.empty() && ::stat(parent.c_str(), &pst) == 0 ? 2 : win_error(e));
+        const DWORD err = e == ENOENT && !parent.empty() && ::stat(parent.c_str(), &pst) == 0 ? 2 : win_error(e);
+        static std::atomic<uint32_t> s_ga_miss{0};
+        if (s_ga_miss.fetch_add(1, std::memory_order_relaxed) < 64)
+            gta6rt_log(GTA6RT_LOG_WARN, "fs", "GetFileAttributesW(%s) missing: %u", guest.c_str(), err);
+        gta6rt_last_error_set(err);
         return INVALID_FILE_ATTRIBUTES;
+    }
+    {
+        static std::atomic<uint32_t> s_ga_ok{0};
+        if (s_ga_ok.fetch_add(1, std::memory_order_relaxed) < 16)
+            gta6rt_log(GTA6RT_LOG_INFO, "fs", "GetFileAttributesW(%s) ok", guest.c_str());
     }
     return attributes_of(st);
 }
@@ -1231,13 +1248,23 @@ BOOL WINAPI get_file_attributes_ex_w(const char16_t* name, int level, WIN32_FILE
     } else {
         const Target t = read_target(guest);
         if (t.error) {
+            static std::atomic<uint32_t> s_gae_warn{0};
+            if (s_gae_warn.fetch_add(1, std::memory_order_relaxed) < 64)
+                gta6rt_log(GTA6RT_LOG_WARN, "fs", "GetFileAttributesExW(%s) failed: %u", guest.c_str(), t.error);
             gta6rt_last_error_set(t.error);
             return FALSE;
         }
         if (::stat(t.path.c_str(), &st) != 0) {
-            gta6rt_last_error_set(win_error(errno));
+            const DWORD err = win_error(errno);
+            static std::atomic<uint32_t> s_gae_miss{0};
+            if (s_gae_miss.fetch_add(1, std::memory_order_relaxed) < 64)
+                gta6rt_log(GTA6RT_LOG_WARN, "fs", "GetFileAttributesExW(%s) missing: %u", guest.c_str(), err);
+            gta6rt_last_error_set(err);
             return FALSE;
         }
+        static std::atomic<uint32_t> s_gae_ok{0};
+        if (s_gae_ok.fetch_add(1, std::memory_order_relaxed) < 16)
+            gta6rt_log(GTA6RT_LOG_INFO, "fs", "GetFileAttributesExW(%s) ok", guest.c_str());
     }
     std::memset(info, 0, sizeof *info);
     info->dwFileAttributes = attributes_of(st);
@@ -1305,6 +1332,9 @@ HANDLE find_first(const char16_t* pattern, WIN32_FIND_DATAW* data, int search_op
         entries.clear();
     }
     if (error) {
+        static std::atomic<uint32_t> s_ff_miss{0};
+        if (s_ff_miss.fetch_add(1, std::memory_order_relaxed) < 64)
+            gta6rt_log(GTA6RT_LOG_WARN, "fs", "FindFirstFile(%s) failed: %u", guest.c_str(), error);
         gta6rt_last_error_set(error);
         return INVALID_HANDLE_VALUE;
     }
@@ -1314,9 +1344,17 @@ HANDLE find_first(const char16_t* pattern, WIN32_FIND_DATAW* data, int search_op
             if (e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) dirs_only.push_back(e);
         entries = std::move(dirs_only);
         if (entries.empty()) {
+            static std::atomic<uint32_t> s_ff_dir_miss{0};
+            if (s_ff_dir_miss.fetch_add(1, std::memory_order_relaxed) < 64)
+                gta6rt_log(GTA6RT_LOG_WARN, "fs", "FindFirstFile(%s, dirs) empty", guest.c_str());
             gta6rt_last_error_set(2);
             return INVALID_HANDLE_VALUE;
         }
+    }
+    {
+        static std::atomic<uint32_t> s_ff_ok{0};
+        if (s_ff_ok.fetch_add(1, std::memory_order_relaxed) < 16)
+            gta6rt_log(GTA6RT_LOG_INFO, "fs", "FindFirstFile(%s) ok (%zu entries)", guest.c_str(), entries.size());
     }
     auto e = std::make_unique<Enumeration>();
     e->entries = std::move(entries);
@@ -1451,24 +1489,59 @@ BOOL WINAPI delete_file_a(const char* name) {
 
 BOOL create_directory(const char16_t* name) {
     if (!name) return fail_bool(87);
-    const GuestPath p = parse(narrow(name));
-    if (p.kind == Parsed::Invalid) return fail_bool(3);
+    const std::string guest = narrow(name);
+    const GuestPath p = parse(guest);
+    auto log_cd = [&](const char* result, DWORD err) {
+        static std::atomic<uint32_t> s_cd_log{0};
+        if (s_cd_log.fetch_add(1, std::memory_order_relaxed) < 32)
+            gta6rt_log(err ? GTA6RT_LOG_WARN : GTA6RT_LOG_INFO, "fs", "CreateDirectory(%s) -> %s (err=%u)", guest.c_str(), result, err);
+    };
+    if (p.kind == Parsed::Invalid) {
+        log_cd("invalid", 3);
+        return fail_bool(3);
+    }
     if (p.kind == Parsed::Host) {
-        if (::mkdir(p.host.c_str(), 0755) != 0) return fail_bool(errno == EEXIST ? kErrAlreadyExists : win_error(errno));
+        if (::mkdir(p.host.c_str(), 0755) != 0) {
+            const DWORD err = errno == EEXIST ? kErrAlreadyExists : win_error(errno);
+            log_cd("host-fail", err);
+            return fail_bool(err);
+        }
+        log_cd("host-ok", 0);
         return TRUE;
     }
-    if (p.kind == Parsed::Refused) return fail_bool(123);
+    if (p.kind == Parsed::Refused) {
+        log_cd("refused", 123);
+        return fail_bool(123);
+    }
     const Roots r = roots();
-    if (r.game.empty() || r.overlay.empty()) return fail_bool(3);
-    if (view(r, p.parts).kind != Kind::None) return fail_bool(kErrAlreadyExists);
-    if (!is_folder(r, parent_of(p.parts))) return fail_bool(3);
+    if (r.game.empty() || r.overlay.empty()) {
+        log_cd("no-roots", 3);
+        return fail_bool(3);
+    }
+    if (view(r, p.parts).kind != Kind::None) {
+        log_cd("exists", kErrAlreadyExists);
+        return fail_bool(kErrAlreadyExists);
+    }
+    if (!is_folder(r, parent_of(p.parts))) {
+        log_cd("no-parent", 3);
+        return fail_bool(3);
+    }
     const Resolved res = resolve(r.overlay, p.parts);
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(res.path).parent_path(), ec);
-    if (ec) return fail_bool(win_error(ec.value()));
-    if (::mkdir(res.path.c_str(), 0755) != 0) return fail_bool(win_error(errno));
+    if (ec) {
+        const DWORD err = win_error(ec.value());
+        log_cd("mkdirs-fail", err);
+        return fail_bool(err);
+    }
+    if (::mkdir(res.path.c_str(), 0755) != 0) {
+        const DWORD err = win_error(errno);
+        log_cd("mkdir-fail", err);
+        return fail_bool(err);
+    }
     forget_dir_cache(std::filesystem::path(res.path).parent_path().string());
     std::filesystem::remove(marker(r.overlay, p.parts) + "/" + kRemovedDirMarker, ec);
+    log_cd("ok", 0);
     return TRUE;
 }
 
