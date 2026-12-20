@@ -116,6 +116,11 @@ while (!detached) {
         detached = true;
         continue;
     }
+    if (typeof brkResponse !== 'string' || brkResponse.length === 0 || /^E[0-9a-fA-F]/.test(brkResponse)) {
+        ulog(`Madeira JIT: fatal/empty stop reply (${String(brkResponse)}) — exiting loop`);
+        detached = true;
+        continue;
+    }
 
     let tidMatch = /T[0-9a-f]+thread:(?<tid>[0-9a-f]+);/.exec(brkResponse);
     let tid = tidMatch ? tidMatch.groups['tid'] : null;
@@ -270,9 +275,11 @@ while (!detached) {
             let addr = x0;
             if (x0 === 0n && x1 !== 0n) {
                 let allocResp = send_command(`_M${x1.toString(16)},rx`);
-                if (allocResp && allocResp.length > 0) {
+                if (typeof allocResp === 'string' && /^[0-9a-fA-F]+$/.test(allocResp)) {
                     addr = BigInt(`0x${allocResp}`);
                     ulog(`Madeira JIT: allocated at 0x${addr.toString(16)}`);
+                } else {
+                    ulog(`Madeira JIT: _M alloc failed: ${String(allocResp)}`);
                 }
             }
 

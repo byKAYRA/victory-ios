@@ -172,8 +172,25 @@ private final class HelperRequest {
     private func end(_ result: Result<MadeiraJITRequest.Response, Error>) {
         guard let completion else { return }   // the first result counts
         self.completion = nil
-        if case .failure(let error) = result {
+        let line: String
+        switch result {
+        case .success(let resp):
+            line = String(format: "%.3f [jit-helper] %@: success=%d %@\n", Date().timeIntervalSince1970, operation, resp.success ? 1 : 0, resp.message)
+        case .failure(let error):
+            line = String(format: "%.3f [jit-helper] %@: FAIL %@\n", Date().timeIntervalSince1970, operation, error.localizedDescription)
             NSLog("[jit-helper] %@: %@", operation, error.localizedDescription)
+        }
+        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+           let data = line.data(using: .utf8) {
+            let logUrl = docs.appendingPathComponent("boot_trace.log")
+            if let fh = try? FileHandle(forWritingTo: logUrl) {
+                _ = try? fh.seekToEnd()
+                try? fh.write(contentsOf: data)
+                try? fh.synchronize()
+                try? fh.close()
+            } else {
+                try? data.write(to: logUrl, options: .atomic)
+            }
         }
         MadeiraBuiltInJIT.finished(self)
         completion(result)

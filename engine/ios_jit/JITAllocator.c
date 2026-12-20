@@ -991,7 +991,7 @@ void ios_jit_release_early_window(void) {
     }
 }
 
-#define IOS_JIT_MAX_REGIONS 256
+#define IOS_JIT_MAX_REGIONS 1024
 typedef struct {
     uintptr_t rx_base;
     uintptr_t rw_base;
@@ -1018,12 +1018,20 @@ void *ios_jit_alloc_rx_rw(size_t size, void **out_rw) {
         }
         rx_ptr = reg->rx_ptr;
         void *rw_ptr = reg->rw_ptr;
+        if (reg->mem_entry != MACH_PORT_NULL) {
+            mach_port_deallocate(task, reg->mem_entry);
+        }
         free(reg);
         pthread_mutex_lock(&g_ios_jit_mu);
-        if (g_ios_jit_map_count < IOS_JIT_MAX_REGIONS) {
-            g_ios_jit_maps[g_ios_jit_map_count++] = (ios_jit_map_entry_t){
-                (uintptr_t)rx_ptr, (uintptr_t)rw_ptr, size};
+        if (g_ios_jit_map_count >= IOS_JIT_MAX_REGIONS) {
+            pthread_mutex_unlock(&g_ios_jit_mu);
+            jit_log("ios_jit_alloc_rx_rw: map table full (%d)", IOS_JIT_MAX_REGIONS);
+            vm_deallocate(task, (vm_address_t)rw_ptr, size);
+            vm_deallocate(task, (vm_address_t)rx_ptr, size);
+            return NULL;
         }
+        g_ios_jit_maps[g_ios_jit_map_count++] = (ios_jit_map_entry_t){
+            (uintptr_t)rx_ptr, (uintptr_t)rw_ptr, size};
         pthread_mutex_unlock(&g_ios_jit_mu);
         if (out_rw) *out_rw = rw_ptr;
         return rx_ptr;
@@ -1038,20 +1046,27 @@ void *ios_jit_alloc_rx_rw(size_t size, void **out_rw) {
         task, (vm_address_t)rx_ptr, FALSE, &cur_prot, &max_prot, VM_INHERIT_NONE);
     if (kr != KERN_SUCCESS) {
         jit_log("ios_jit_alloc_rx_rw: vm_remap failed: %s", mach_error_string(kr));
+        vm_deallocate(task, (vm_address_t)rx_ptr, size);
         return NULL;
     }
     kr = vm_protect(task, rw_addr, size, FALSE, VM_PROT_READ | VM_PROT_WRITE);
     if (kr != KERN_SUCCESS) {
         jit_log("ios_jit_alloc_rx_rw: vm_protect(RW) failed: %s", mach_error_string(kr));
         vm_deallocate(task, rw_addr, size);
+        vm_deallocate(task, (vm_address_t)rx_ptr, size);
         return NULL;
     }
 
     pthread_mutex_lock(&g_ios_jit_mu);
-    if (g_ios_jit_map_count < IOS_JIT_MAX_REGIONS) {
-        g_ios_jit_maps[g_ios_jit_map_count++] = (ios_jit_map_entry_t){
-            (uintptr_t)rx_ptr, (uintptr_t)rw_addr, size};
+    if (g_ios_jit_map_count >= IOS_JIT_MAX_REGIONS) {
+        pthread_mutex_unlock(&g_ios_jit_mu);
+        jit_log("ios_jit_alloc_rx_rw: map table full (%d)", IOS_JIT_MAX_REGIONS);
+        vm_deallocate(task, rw_addr, size);
+        vm_deallocate(task, (vm_address_t)rx_ptr, size);
+        return NULL;
     }
+    g_ios_jit_maps[g_ios_jit_map_count++] = (ios_jit_map_entry_t){
+        (uintptr_t)rx_ptr, (uintptr_t)rw_addr, size};
     pthread_mutex_unlock(&g_ios_jit_mu);
     if (out_rw) *out_rw = (void *)rw_addr;
     jit_log("ios_jit_alloc_rx_rw: rx=%p rw=%p size=0x%zx cur=0x%x max=0x%x",

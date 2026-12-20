@@ -85,6 +85,20 @@ void walk_context(void* uc) {
         if (next <= fp) break;
         fp = next;
     }
+#elif defined(__aarch64__)
+    if (!uc) return;
+    const auto* mc = static_cast<ucontext_t*>(uc)->uc_mcontext;
+    std::uint64_t pc = mc->__ss.__pc, fp = mc->__ss.__fp;
+    std::fprintf(stderr, "[d3m-crash] interrupted context: pc %#" PRIx64 " lr %#" PRIx64 " sp %#" PRIx64 " fp %#" PRIx64 "\n",
+                 pc, std::uint64_t(mc->__ss.__lr), std::uint64_t(mc->__ss.__sp), fp);
+    print_frame(0, pc);
+    for (int i = 1; i < 64 && fp; ++i) {
+        std::uint64_t next = 0, ret = 0;
+        if (!safe_read(fp, next) || !safe_read(fp + 8, ret) || !ret) break;
+        print_frame(i, ret);
+        if (next <= fp) break;
+        fp = next;
+    }
 #else
     (void)uc;
 #endif
@@ -94,6 +108,9 @@ void walk_context(void* uc) {
 // the malloc stack logs when GTA6RT_METAL_STACK_LOG_AT_S turned them on), for `malloc_history <file> <address>` of
 // the block a malloc error names. Waits for it, at most 600 s.
 void write_memgraph() {
+#if TARGET_OS_IPHONE
+    return;
+#else
     const char* path = std::getenv("GTA6RT_METAL_CRASH_MEMGRAPH");
     if (!path || !*path) return;
     char pid[16], out[1100], log[1100];
@@ -123,11 +140,15 @@ void write_memgraph() {
     }
     kill(child, SIGKILL);
     std::fprintf(stderr, "[d3m-crash] memory graph not written in 600 s\n");
+#endif
 }
 
 // With malloc stack logging on: the block a malloc error names (MallocDebugReport=stderr prints "object 0x..." just
 // before the abort, into this process's log) gets its allocation and free stacks from malloc_history.
 void history_of_reported_block() {
+#if TARGET_OS_IPHONE
+    return;
+#endif
     char path[1024] = {};
     if (fcntl(2, F_GETPATH, path) == -1) return;
     const int fd = open(path, O_RDONLY);
@@ -191,9 +212,20 @@ void on_fault(int sig, siginfo_t* si, void* uc) {
     std::uint64_t pc = 0;
 #if defined(__x86_64__)
     if (uc) pc = static_cast<ucontext_t*>(uc)->uc_mcontext->__ss.__rip;
+#elif defined(__aarch64__)
+    if (uc) pc = static_cast<ucontext_t*>(uc)->uc_mcontext->__ss.__pc;
 #endif
     Dl_info info{};
     const bool near_null = si && reinterpret_cast<std::uintptr_t>(si->si_addr) < 0x10000;
+#if TARGET_OS_IPHONE
+    const bool host = near_null && pc && dladdr(reinterpret_cast<void*>(pc), &info) && info.dli_fname &&
+                      (std::strstr(info.dli_fname, "VictoryiOS") || std::strstr(info.dli_fname, "gta6rt"));
+    if (host && g_in_crash.exchange(1) == 0) {
+        print_thread(sig == SIGSEGV ? "SIGSEGV near 0 in host code" : "SIGBUS near 0 in host code");
+        walk_context(uc);
+        std::fflush(stderr);
+    }
+#else
     const bool host = near_null && pc && dladdr(reinterpret_cast<void*>(pc), &info) && info.dli_fname &&
                       std::strstr(info.dli_fname, "gta6rt");
     if (host && g_in_crash.exchange(1) == 0) {
@@ -211,6 +243,7 @@ void on_fault(int sig, siginfo_t* si, void* uc) {
         if (n > 0) (void)!write(2, line, std::size_t(std::min(n, int(sizeof line) - 1)));
         g_in_crash.store(0);
     }
+#endif
     const struct sigaction& prev = sig == SIGSEGV ? g_prev_segv : g_prev_bus;
     if ((prev.sa_flags & SA_SIGINFO) && prev.sa_sigaction) {
         prev.sa_sigaction(sig, si, uc);

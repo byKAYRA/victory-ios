@@ -630,13 +630,18 @@ HANDLE WINAPI create_file_w(const char16_t* name, DWORD access, DWORD share, voi
     const std::string guest = narrow(name);
     const Target t = open_target(guest, access, disposition);
     if (t.error) {
-        gta6rt_log(GTA6RT_LOG_DEBUG, "fs", "CreateFileW(%s) failed: %u", guest.c_str(), t.error);
+        static std::atomic<uint32_t> s_fs_warn{0};
+        const auto level = (s_fs_warn.fetch_add(1, std::memory_order_relaxed) < 32) ? GTA6RT_LOG_WARN : GTA6RT_LOG_DEBUG;
+        gta6rt_log(level, "fs", "CreateFileW(%s) failed: %u", guest.c_str(), t.error);
         gta6rt_last_error_set(t.error);
         return INVALID_HANDLE_VALUE;
     }
     HANDLE h = open_host_file(t.path, access, disposition, flags);
-    if (h == INVALID_HANDLE_VALUE)
-        gta6rt_log(GTA6RT_LOG_DEBUG, "fs", "CreateFileW(%s) failed: %u", guest.c_str(), gta6rt_last_error_get());
+    if (h == INVALID_HANDLE_VALUE) {
+        static std::atomic<uint32_t> s_fs_warn2{0};
+        const auto level = (s_fs_warn2.fetch_add(1, std::memory_order_relaxed) < 32) ? GTA6RT_LOG_WARN : GTA6RT_LOG_DEBUG;
+        gta6rt_log(level, "fs", "CreateFileW(%s) failed: %u", guest.c_str(), gta6rt_last_error_get());
+    }
     return h;
 }
 

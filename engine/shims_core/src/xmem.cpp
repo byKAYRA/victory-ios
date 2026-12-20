@@ -1178,7 +1178,11 @@ void* WINAPI TitleVirtualAlloc(void* address, size_t size, uint32_t allocation_t
     const uint32_t vm_prot = to_vm_prot(protect);
     const bool large = (type & kMemLargePages) != 0;
     const std::lock_guard lock(g_mutex);
-    if (type & kMemReset) return address;
+    if (type & kMemReset) {
+        if (size >= (1u << 20)) RTLOG(INFO, "xmem: TitleVirtualAlloc MEM_RESET %p size %zu", address, size);
+        gta6rt_vm_reset(address, size);
+        return address;
+    }
     if (entry_pool_wanted()) ensure_pool();
     void* base = address;
     uint64_t length = size;
@@ -1212,6 +1216,8 @@ void* WINAPI TitleVirtualAlloc(void* address, size_t size, uint32_t allocation_t
     const uintptr_t b = reinterpret_cast<uintptr_t>(base);
     if (fresh && g_entry && pool_backs_virtualalloc(allocation_type)) make_run(b, (length + kSmallPage - 1) & ~(kSmallPage - 1));
     if (type & kMemCommit) {
+        if (length >= (1u << 20))
+            RTLOG(INFO, "xmem: TitleVirtualAlloc commit %p size %llu protect 0x%x", base, static_cast<unsigned long long>(length), protect);
         if (g_entry && commit_in_run(b, length, vm_prot)) return address && !(type & kMemReserve) ? address : base;
         note_plain_commit(length);
         if (gta6rt_vm_commit(base, length, vm_prot) != GTA6RT_OK) {
@@ -1511,7 +1517,7 @@ uint64_t title_limit_bytes() {
             char* end = nullptr;
             errno = 0;
             const unsigned long long mib = std::strtoull(env, &end, 10);
-            if (errno == 0 && end != env && *end == '\0' && mib > 0) limit = std::clamp<unsigned long long>(mib, 2048, 65536) << 20;
+            if (errno == 0 && end != env && *end == '\0' && mib > 0) limit = std::clamp<unsigned long long>(mib, 512, 65536) << 20;
         }
     }
     return limit;
@@ -1586,7 +1592,7 @@ int WINAPI XMemGetWorkingSetStatistics(uint32_t kind, void* stats) {
             errno = 0;
             unsigned long long mib = std::strtoull(env, &end, 10);
             if (errno == 0 && end != env && *end == '\0' && mib > 0) {
-                mib = std::clamp<unsigned long long>(mib, 2048, 65536);
+                mib = std::clamp<unsigned long long>(mib, 512, 65536);
                 total = mib << 20;
             }
         }
@@ -1615,6 +1621,12 @@ int WINAPI XMemAllocatePhysicalPages(uint64_t attributes, uint64_t* page_count, 
     const uint64_t count = *page_count;
     if (count == 0) return 1;
     const std::lock_guard lock(g_mutex);
+    if (count >= 16u) {
+        RTLOG(INFO, "xmem: XMemAllocatePhysicalPages count=%llu (%llu MiB) next_slot=%llu free=%zu",
+              static_cast<unsigned long long>(count),
+              static_cast<unsigned long long>((count * rt::xmem::kPhysicalPageSize) >> 20),
+              static_cast<unsigned long long>(g_next_slot), g_free_slots.size());
+    }
     if (count > g_free_slots.size() + (kPageSlotLimit - g_next_slot)) {
         *page_count = 0;
         gta6rt_last_error_set(kErrNotEnoughMemory);
@@ -1650,10 +1662,15 @@ int WINAPI XMemAllocatePhysicalPages(uint64_t attributes, uint64_t* page_count, 
         if (!g_free_slots.empty()) {
             slot = g_free_slots.take_any();
         } else {
+            if ((g_next_slot - 1) * rt::xmem::kPhysicalPageSize + rt::xmem::kPhysicalPageSize > g_pool.physical) {
+                for (uint64_t s : slots) g_free_slots.push_back(s);
+                *page_count = 0;
+                gta6rt_last_error_set(kErrNotEnoughMemory);
+                return 0;
+            }
             slot = g_next_slot++;
         }
         if ((slot - 1) * rt::xmem::kPhysicalPageSize + rt::xmem::kPhysicalPageSize > g_pool.physical) {
-            g_free_slots.push_back(slot);
             for (uint64_t s : slots) g_free_slots.push_back(s);
             *page_count = 0;
             gta6rt_last_error_set(kErrNotEnoughMemory);
@@ -1744,6 +1761,13 @@ bool map_pages_locked(uintptr_t start, const uint64_t* pages, uint64_t count, ui
 }
 
 void* WINAPI XMemMapPhysicalPages(void* address, uint64_t page_count, const uint64_t* page_array) {
+    if (page_count == 0) return address;
+    static std::atomic<uint32_t> s_map_log{0};
+    if (s_map_log.fetch_add(1, std::memory_order_relaxed) < 16) {
+        RTLOG(INFO, "xmem: XMemMapPhysicalPages addr=%p count=%llu (%llu MiB) array=%p",
+              address, static_cast<unsigned long long>(page_count),
+              static_cast<unsigned long long>((page_count * rt::xmem::kPhysicalPageSize) >> 20), page_array);
+    }
     const uintptr_t start = reinterpret_cast<uintptr_t>(address);
     if (!aligned_page(start) || page_count > std::numeric_limits<uintptr_t>::max() / rt::xmem::kPhysicalPageSize ||
         start > std::numeric_limits<uintptr_t>::max() - page_count * rt::xmem::kPhysicalPageSize) {

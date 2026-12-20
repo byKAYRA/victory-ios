@@ -13675,7 +13675,15 @@ public:
                                                     "/pipeline-archive";
             if (archive == "off") archive.clear();
             if (!archive.empty()) {
-                std::filesystem::create_directories(archive);
+                std::error_code ec;
+                std::filesystem::create_directories(archive, ec);
+                if (ec) {
+                    std::fprintf(stderr, "[rt] d3d12-metal: pipeline archive dir '%s' unavailable (%s); continuing without archive\n",
+                                 archive.c_str(), ec.message().c_str());
+                    archive.clear();
+                }
+            }
+            if (!archive.empty()) {
                 const std::string root = std::getenv("GTA6RT_SOURCE_ROOT") ? std::getenv("GTA6RT_SOURCE_ROOT")
                                                                            : GTA6RT_D3D12_METAL_PORT_ROOT;
                 const char* store = std::getenv("GTA6RT_METAL_SHADER_MANIFEST");

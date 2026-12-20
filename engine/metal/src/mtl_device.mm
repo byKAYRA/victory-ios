@@ -236,7 +236,7 @@ MetalDevice::MetalDevice(id<MTLDevice> device, const DeviceOptions& options) : d
     const bool no_residency = env_flag("GTA6RT_METAL_NO_RESIDENCY");
     table_residency_ = !no_residency;
     if (!no_residency && !env_flag("GTA6RT_METAL_NO_DEVICE_RESIDENCY")) {
-        if (@available(macOS 15.0, *)) {
+        if (@available(iOS 18.0, macOS 15.0, *)) {
             MTLResidencySetDescriptor* rd = [MTLResidencySetDescriptor new];
             rd.label = @"gta6rt device residency";
             rd.initialCapacity = 1024;
@@ -445,7 +445,7 @@ void MetalDevice::probe_caps() {
     caps_.process_arch = "arm64";
 #endif
     caps_.argument_buffers_tier = device_.argumentBuffersSupport == MTLArgumentBuffersTier2 ? 2 : 1;
-    if (@available(macOS 15.0, *)) caps_.residency_sets = true;
+    if (@available(iOS 18.0, macOS 15.0, *)) caps_.residency_sets = true;
     caps_.family_apple7 = [device_ supportsFamily:MTLGPUFamilyApple7];
     caps_.family_apple8 = [device_ supportsFamily:MTLGPUFamilyApple8];
     caps_.family_apple9 = [device_ supportsFamily:MTLGPUFamilyApple9];
@@ -456,7 +456,7 @@ void MetalDevice::probe_caps() {
     caps_.unified_memory = device_.hasUnifiedMemory;
     caps_.barycentrics = device_.supportsShaderBarycentricCoordinates;
 #if !TARGET_OS_IPHONE
-    if (@available(macOS 15.0, *)) caps_.placement_sparse = device_.supportsPlacementSparse;
+    if (@available(iOS 18.0, macOS 15.0, *)) caps_.placement_sparse = device_.supportsPlacementSparse;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     caps_.d24s8 = device_.depth24Stencil8PixelFormatSupported;
@@ -478,6 +478,19 @@ void MetalDevice::probe_caps() {
     caps_.linear_texture_alignment = std::uint32_t([device_ minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatR32Float]);
 #if TARGET_OS_IPHONE
     caps_.display_refresh_hz = 60.0;
+    {
+        bool bc_ok = false;
+        if (@available(iOS 16.4, *)) bc_ok = device_.supportsBCTextureCompression;
+        std::fprintf(stderr,
+                     "[rt] metal: iOS caps name='%s' apple7=%d apple8=%d apple9=%d metal3=%d bc=%d bary=%d "
+                     "mesh=%d arg_tier=%d unified=%d max_buf=%lluMB rec_ws=%lluMB page=%llu residency=%d\n",
+                     caps_.name.c_str(), (int)caps_.family_apple7, (int)caps_.family_apple8, (int)caps_.family_apple9,
+                     (int)caps_.family_metal3, (int)bc_ok, (int)caps_.barycentrics, (int)caps_.mesh_shaders,
+                     (int)caps_.argument_buffers_tier, (int)caps_.unified_memory,
+                     static_cast<unsigned long long>(caps_.max_buffer_length >> 20),
+                     static_cast<unsigned long long>(caps_.recommended_working_set >> 20),
+                     static_cast<unsigned long long>(caps_.host_page_size), (int)caps_.residency_sets);
+    }
 #else
     if (NSScreen* screen = NSScreen.mainScreen) caps_.display_refresh_hz = double(screen.maximumFramesPerSecond);
 #endif
@@ -577,7 +590,7 @@ id<MTLLibrary> MetalDevice::compile_msl(const std::string& source, std::uint32_t
     if (major == 3 && minor == 2) version = MTLLanguageVersion3_2;
     if (major == 2) version = MTLLanguageVersion2_4;
     options.languageVersion = version;
-    if (@available(macOS 15.0, *)) {
+    if (@available(iOS 18.0, macOS 15.0, *)) {
         options.mathMode = fast_math ? MTLMathModeFast : MTLMathModeSafe;
     }
     NSError* err = nil;
@@ -594,7 +607,7 @@ std::unique_ptr<gpu::Queue> MetalDevice::create_queue(QueueType type, const char
     if (!q) return nullptr;
     if (label) q.label = @(label);
     if (resident_) {
-        if (@available(macOS 15.0, *)) [q addResidencySet:resident_];
+        if (@available(iOS 18.0, macOS 15.0, *)) [q addResidencySet:resident_];
     }
     return std::make_unique<MetalQueue>(this, type, q);
 }
@@ -716,9 +729,19 @@ std::unique_ptr<gpu::Texture> MetalDevice::create_texture(const TextureDesc& des
     }
     std::string err;
     MTLTextureDescriptor* td = texture_descriptor(desc, nf, err);
-    if (!err.empty()) return nullptr;
+    if (!err.empty()) {
+        log("create_texture: descriptor failed for format %u (%ux%u): %s", desc.format, desc.width, desc.height, err.c_str());
+        return nullptr;
+    }
     id<MTLTexture> t = [device_ newTextureWithDescriptor:td];
-    if (!t) return nullptr;
+    if (!t) {
+        static std::atomic<uint32_t> s_nil_tex{0};
+        if (s_nil_tex.fetch_add(1, std::memory_order_relaxed) < 16) {
+            log("create_texture: newTextureWithDescriptor returned nil (dxgi=%u mtl=%lu %ux%u mips=%lu)",
+                desc.format, static_cast<unsigned long>(td.pixelFormat), desc.width, desc.height, static_cast<unsigned long>(td.mipmapLevelCount));
+        }
+        return nullptr;
+    }
     if (desc.label) t.label = @(desc.label);
     return std::make_unique<MetalTexture>(this, t, desc, nf, false);
 }
@@ -807,7 +830,7 @@ std::unique_ptr<gpu::DescriptorHeap> MetalDevice::create_descriptor_heap(const D
     if (!b) return nullptr;
     if (desc.label) b.label = @(desc.label);
     id<MTLResidencySet> rs = nil;
-    if (@available(macOS 15.0, *)) {
+    if (@available(iOS 18.0, macOS 15.0, *)) {
         MTLResidencySetDescriptor* rd = [MTLResidencySetDescriptor new];
         rd.initialCapacity = std::min<NSUInteger>(desc.count, 4096);
         if (desc.label) rd.label = @(desc.label);
@@ -981,16 +1004,25 @@ id<MTLRenderPipelineState> MetalDevice::compose_pipeline(MTLPixelFormat format, 
 std::unique_ptr<gpu::Swapchain> MetalDevice::create_swapchain(const SwapchainDesc& desc) {
     CAMetalLayer* layer = (__bridge CAMetalLayer*)desc.layer;
     if (!layer || !desc.width || !desc.height || !desc.buffer_count) return nullptr;
-    layer.device = device_;
-    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    layer.framebufferOnly = desc.keep_last_frame ? NO : YES;
-    layer.drawableSize = CGSizeMake(desc.width, desc.height);
-    layer.maximumDrawableCount = 3;
-    if (desc.srgb_colour_space) {
-        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        layer.colorspace = srgb;
-        if (srgb) CGColorSpaceRelease(srgb);
+    void (^configure_layer)(void) = ^{
+        layer.device = device_;
+        layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        layer.framebufferOnly = desc.keep_last_frame ? NO : YES;
+        layer.drawableSize = CGSizeMake(desc.width, desc.height);
+        layer.maximumDrawableCount = 3;
+        if (desc.srgb_colour_space) {
+            CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            layer.colorspace = srgb;
+            if (srgb) CGColorSpaceRelease(srgb);
+        }
+    };
+    if ([NSThread isMainThread]) {
+        configure_layer();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), configure_layer);
     }
+    std::fprintf(stderr, "[rt] metal: create_swapchain %ux%u buffers=%u layer=%p\n",
+                 desc.width, desc.height, desc.buffer_count, (__bridge void*)layer);
     std::vector<std::unique_ptr<MetalTexture>> buffers;
     for (std::uint32_t i = 0; i < desc.buffer_count; ++i) {
         TextureDesc td;

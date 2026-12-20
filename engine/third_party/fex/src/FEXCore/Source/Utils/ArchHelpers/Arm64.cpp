@@ -2109,7 +2109,14 @@ std::optional<int32_t> HandleUnalignedAccess(FEXCore::Core::InternalThreadState*
   // Lock code mutex during any SIGBUS handling that potentially changes code.
   // Due to code buffer sharing between threads, code must be carefully backpatched from last to first.
   // Multiple threads can be attempting to handle the SIGBUS or even be executing the code being backpatched.
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  auto* SpinLockPtr = &InlineTail->SpinLockFutex;
+  SpinLockPtr = reinterpret_cast<decltype(SpinLockPtr)>(
+    reinterpret_cast<uintptr_t>(SpinLockPtr) + ios_jit_write_offset(SpinLockPtr));
+  FEXCore::Utils::SpinWaitLock::UniqueSpinMutex lk(SpinLockPtr);
+#else
   FEXCore::Utils::SpinWaitLock::UniqueSpinMutex lk(&InlineTail->SpinLockFutex);
+#endif
 
 #if defined(__APPLE__) && TARGET_OS_IPHONE
   auto jit_rw_ref = [](uint32_t* rx) -> uint32_t& {

@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <TargetConditionals.h>
 
 extern char** environ;
 
@@ -272,6 +273,13 @@ void MetalShaders::builder() {
 
 bool MetalShaders::build(const std::string& name, const std::string& stage, const std::string& variant,
                          std::string& metallib, std::string& error) {
+#if TARGET_OS_IPHONE
+    (void)stage;
+    (void)variant;
+    (void)metallib;
+    error = "runtime shader translation disabled on iOS for " + name;
+    return false;
+#else
     std::string root = config_.spirv_root;
     std::string spv = root + "/" + name + ".spv";
     if (!exists(spv) && !config_.spirv_fallback.empty() && exists(config_.spirv_fallback + "/" + name + ".spv")) {
@@ -323,6 +331,7 @@ bool MetalShaders::build(const std::string& name, const std::string& stage, cons
         return false;
     }
     return true;
+#endif
 }
 
 MetalShaders::Stats MetalShaders::stats() const {

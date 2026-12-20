@@ -419,6 +419,7 @@ gta6rt_status gta6rt_vm_commit(void* addr, size_t size, uint32_t prot) {
 }
 
 gta6rt_status gta6rt_vm_decommit(void* addr, size_t size) {
+    if (!size) return GTA6RT_OK;
     VmLock lk;
     size_t lo, hi;
     Region* r = range_region(addr, size, &lo, &hi);
@@ -438,7 +439,10 @@ gta6rt_status gta6rt_vm_decommit(void* addr, size_t size) {
     };
     auto zero_part = [&](size_t h) {
         uintptr_t hp = r->base + h * g_host_page;
-        mprotect((void*)hp, g_host_page, PROT_READ | PROT_WRITE);
+        if (mprotect((void*)hp, g_host_page, PROT_READ | PROT_WRITE) != 0) {
+            gta6rt_log(GTA6RT_LOG_WARN, "os", "vm_decommit: mprotect(%p) failed errno=%d", (void*)hp, errno);
+            return;
+        }
         for (size_t k = 0; k < sub; k++) {
             size_t p = h * sub + k;
             if (p >= lo && p < hi) memset((void*)(r->base + p * kPage), 0, kPage);
@@ -681,6 +685,7 @@ gta6rt_status gta6rt_vm_placeholder_split(void* addr, size_t size) {
 }
 
 gta6rt_status gta6rt_vm_placeholder_coalesce(void* addr, size_t size) {
+    if (!size) return GTA6RT_E_INVALID_ARG;
     VmLock lk;
     uintptr_t a = (uintptr_t)addr, e = a + size;
     auto it = g_regions->find(a);

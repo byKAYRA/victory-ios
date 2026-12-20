@@ -11,8 +11,11 @@
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <sched.h>
+#include <signal.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/sysctl.h>
+#include <TargetConditionals.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <algorithm>
@@ -159,6 +162,12 @@ void* trampoline(void* p) {
     pthread_once(&g_key_once, make_key);
     pthread_setspecific(g_key, t);
     fill_stack_bounds(t);
+    if (t->guest) {
+        stack_t ss{};
+        ss.ss_size = 256 * 1024;
+        ss.ss_sp = mmap(nullptr, ss.ss_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (ss.ss_sp != MAP_FAILED) sigaltstack(&ss, nullptr);
+    }
     if (t->name[0]) pthread_setname_np(t->name);
     pthread_mutex_lock(&g_wait_mx);
     while (t->start_suspend > 0) pthread_cond_wait(&t->gate_cv, &g_wait_mx);
@@ -342,6 +351,12 @@ gta6rt_status gta6rt_thread_adopt_current(int guest, gta6rt_thread** out) {
         t->adopted = true;
         t->started = true;
         fill_stack_bounds(t);
+    if (t->guest) {
+        stack_t ss{};
+        ss.ss_size = 256 * 1024;
+        ss.ss_sp = mmap(nullptr, ss.ss_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (ss.ss_sp != MAP_FAILED) sigaltstack(&ss, nullptr);
+    }
         t_self = t;
         pthread_once(&g_key_once, make_key);
         pthread_setspecific(g_key, t);
@@ -452,7 +467,11 @@ HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T dwStackSize, LPTHREAD_S
     }
     size_t ss = dwStackSize;
     if (dwCreationFlags & STACK_SIZE_PARAM_IS_A_RESERVATION) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        if (ss < 0x100000) ss = 0x100000;
+#else
         if (ss < 0x10000) ss = 0x10000;
+#endif
     } else if (ss < (8u << 20)) {
         ss = 8u << 20;
     }

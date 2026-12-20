@@ -209,7 +209,10 @@ gta6rt_status gta6rt_loader_run_tls_callbacks(gta6rt_image* img, uint32_t reason
         a.args[2] = 0;
         a.count = 3;
         gta6rt_guest_ret r{};
+        ldr::log_info("%s: TLS callback #%llu (0x%llx) enter", img->name.c_str(),
+                      static_cast<unsigned long long>(i), static_cast<unsigned long long>(ti.callbacks[i]));
         if (auto cs = ldr::ops().call_guest(ti.callbacks[i], &a, &r); cs != GTA6RT_OK) return cs;
+        ldr::log_info("%s: TLS callback #%llu exit", img->name.c_str(), static_cast<unsigned long long>(i));
     }
     if (reason == 1) img->thread_notify = true;
     if (reason == 0) img->thread_notify = false;

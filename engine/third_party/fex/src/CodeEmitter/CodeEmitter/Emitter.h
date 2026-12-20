@@ -757,7 +757,7 @@ public:
 
       // We encoded the destination register in to the first instruction space.
       // Read it back.
-      ARMEmitter::Register DestReg(Instructions[0]);
+      ARMEmitter::Register DestReg(reinterpret_cast<const uint32_t*>(Label->Location + WriteOffset)[0]);
 
       if (IsADRRange(ImmInstThree)) {
         // If within ADR range from the third instruction, then we can emit NOP+NOP+ADR

@@ -9,6 +9,10 @@
 #include <sys/mount.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
 
 #include <atomic>
 #include <cerrno>
@@ -97,6 +101,7 @@ BOOL WINAPI w_TerminateProcess(HANDLE h, UINT code) {
         gta6rt_last_error_set(kErrorInvalidHandle);
         return FALSE;
     }
+    RTLOG(ERROR, "k32: TerminateProcess(self, %u)", code);
     process::abort_run(static_cast<int>(code));
 }
 
@@ -236,11 +241,16 @@ BOOL WINAPI w_GlobalMemoryStatusEx(MEMORYSTATUSEX* ms) {
         return FALSE;
     }
     const uint64_t total = sysctl_u64("hw.memsize", 16ull << 30);
+#if TARGET_OS_IPHONE
+    uint64_t avail = static_cast<uint64_t>(os_proc_available_memory());
+    if (avail == 0 || avail > total) avail = total / 4;
+#else
     const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
     const uint64_t free_pages = sysctl_u64("vm.page_free_count", 0) + sysctl_u64("vm.page_speculative_count", 0) +
                                 sysctl_u64("vm.page_purgeable_count", 0);
     uint64_t avail = free_pages * page;
     if (avail > total) avail = total;
+#endif
     ms->dwMemoryLoad = static_cast<DWORD>(total ? 100 - (avail * 100 / total) : 0);
     ms->ullTotalPhys = total;
     ms->ullAvailPhys = avail;

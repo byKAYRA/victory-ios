@@ -115,6 +115,8 @@ FEX_DEFAULT_VISIBILITY extern void VirtualName(const char* Name, void* Ptr, size
 
 #ifdef __APPLE__
 #include <TargetConditionals.h>
+#include <cstring>
+#include <unistd.h>
 #if TARGET_OS_IPHONE
 extern "C" {
 void* ios_jit_alloc_rx_rw(size_t size, void** out_rw);
@@ -156,7 +158,20 @@ inline void VirtualFree(void* Ptr, size_t Size) {
   FEXCore::Allocator::munmap(Ptr, Size);
 }
 inline void VirtualDontNeed(void* Ptr, size_t Size, bool Recommit = true) {
+#ifdef __APPLE__
+  if (!Ptr || !Size) return;
+  static const size_t PageSize = static_cast<size_t>(::getpagesize());
+  const uintptr_t PageMask = static_cast<uintptr_t>(PageSize) - 1;
+  if (((reinterpret_cast<uintptr_t>(Ptr) & PageMask) == 0) && ((Size & PageMask) == 0)) {
+    void* Res = ::mmap(Ptr, Size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+    if (Res != MAP_FAILED) {
+      return;
+    }
+  }
+  std::memset(Ptr, 0, Size);
+#else
   ::madvise(reinterpret_cast<void*>(Ptr), Size, MADV_DONTNEED);
+#endif
 }
 inline bool VirtualProtect(void* Ptr, size_t Size, ProtectOptions options) {
   int prot {PROT_NONE};

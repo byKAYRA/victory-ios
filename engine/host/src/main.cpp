@@ -7,6 +7,8 @@
 #include <gta6rt/shims.h>
 #ifdef GTA6RT_IOS_HOST
 #include <gta6rt/d3d12_backend.h>
+#include <os/proc.h>
+extern "C" void gta6rt_ios_set_window_layer(void* layer);
 #endif
 #include <gta6rt_hud/hud.h>
 
@@ -483,9 +485,13 @@ void print_fatal_frames(void* uc) {
         }
         if (len > 0) write(2, buf, static_cast<size_t>(std::min(len, static_cast<int>(sizeof buf) - 1)));
         if (!fp || (fp & 7) || fp < 0x10000) break;
-        const uint64_t* frame = reinterpret_cast<const uint64_t*>(fp);
-        const uint64_t next = frame[0];
-        pc = frame[1];
+        uint64_t pair[2] = {0, 0};
+        mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), fp, sizeof(pair), reinterpret_cast<mach_vm_address_t>(pair), &got) != KERN_SUCCESS ||
+            got != sizeof(pair))
+            break;
+        const uint64_t next = pair[0];
+        pc = pair[1];
         if (next <= fp) break;
         fp = next;
     }
@@ -518,7 +524,11 @@ void fatal_handler(int sig, siginfo_t* si, void* uc) {
 }
 
 void install_fatal_handlers() {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) {
+#else
     for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT}) {
+#endif
         struct sigaction sa{};
         sa.sa_sigaction = fatal_handler;
         sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
@@ -1215,8 +1225,10 @@ int main(int argc, char** argv) {
         host::title::start_peek(g_exe_info.base, g_args.peek, g_args.peek_s, g_args.stage_watch);
 
     const auto t0 = std::chrono::steady_clock::now();
+    fprintf(stderr, "[host-trace] before package_initialize\n");
     const gta6rt_status ist = gta6rt_loader_package_initialize();
     logf("package DllMain/TLS initialisation: %s (%" PRIu64 " import calls so far)", gta6rt_status_name(ist), host::trace::total_calls());
+    fprintf(stderr, "[host-trace] before exe TLS callbacks\n");
     const gta6rt_status cst = gta6rt_loader_run_tls_callbacks(g_exe, kDllProcessAttach);
     logf("exe TLS callbacks: %s", gta6rt_status_name(cst));
     g_images_initialised.store(true);
@@ -1255,23 +1267,43 @@ int main(int argc, char** argv) {
 }
 
 #ifdef GTA6RT_IOS_HOST
+static void ios_set_env(const char* k, const char* v) {
+    setenv(k, v, 1);
+    gta6rt_env_set(k, v);
+}
+
 extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, const char* run_dir, void* metal_layer) {
     if (!exe_path || !package_dir || !run_dir) return 2;
     {
         std::string engine_log = std::string(run_dir) + "/../engine.log";
-        if (freopen(engine_log.c_str(), "w", stdout)) {
+        if (freopen(engine_log.c_str(), "w", stderr)) {
+            setvbuf(stderr, nullptr, _IONBF, 0);
+            dup2(fileno(stderr), STDOUT_FILENO);
             setvbuf(stdout, nullptr, _IONBF, 0);
         }
-        if (freopen(engine_log.c_str(), "a", stderr)) {
-            setvbuf(stderr, nullptr, _IONBF, 0);
-        }
-        fprintf(stderr, "[gta6rt_ios_launch] exe=%s package=%s run=%s\n", exe_path, package_dir, run_dir);
+        fprintf(stderr, "[gta6rt_ios_launch] exe=%s package=%s run=%s avail_mb=%llu\n",
+                exe_path, package_dir, run_dir,
+                static_cast<unsigned long long>(os_proc_available_memory() >> 20));
     }
     gta6rt_metal_ios_set_layer(metal_layer);
-    setenv("LEONIDA_CONSOLE_PROFILE", "series-s", 1);
-    setenv("LEONIDA_TITLE_MEMORY_MB", "1536", 1);
-    setenv("LEONIDA_ARENA_MB", "256", 1);
-    setenv("GTA6RT_GOVERNOR", "on", 1);
+    gta6rt_ios_set_window_layer(metal_layer);
+    std::string archive_dir = std::string(run_dir) + "/pipeline-archive";
+    ios_set_env("LEONIDA_CONSOLE_PROFILE", "series-s");
+    ios_set_env("LEONIDA_TITLE_MEMORY_MB", "1536");
+    ios_set_env("LEONIDA_ARENA_MB", "256");
+    ios_set_env("GTA6RT_GPU", "metal");
+    ios_set_env("GTA6RT_METAL_TITLE_POOL", "0");
+    ios_set_env("GTA6RT_XMEM_STATS", "console");
+    ios_set_env("GTA6RT_METAL_ARCHIVE_DIR", archive_dir.c_str());
+    ios_set_env("GTA6RT_METAL_DEFAULTS", "off");
+    ios_set_env("GTA6RT_METAL_FOOTPRINT_CAP_MB", "2400");
+    ios_set_env("GTA6RT_METAL_MACHINE_GUARD_MB", "0");
+    ios_set_env("GTA6RT_SOURCE_ROOT", package_dir);
+    fprintf(stderr, "[gta6rt_ios_launch] env verified: title_mb=%s gpu=%s pool=%s metal_layer=%p\n",
+            gta6rt_env_get("LEONIDA_TITLE_MEMORY_MB") ? gta6rt_env_get("LEONIDA_TITLE_MEMORY_MB") : "null",
+            gta6rt_env_get("GTA6RT_GPU") ? gta6rt_env_get("GTA6RT_GPU") : "null",
+            gta6rt_env_get("GTA6RT_METAL_TITLE_POOL") ? gta6rt_env_get("GTA6RT_METAL_TITLE_POOL") : "null",
+            metal_layer);
     const char* argv[] = {
         "VictoryiOS",
         "--exe", exe_path,

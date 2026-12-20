@@ -228,6 +228,7 @@ gta6rt_status load_locked(const std::string& n, bool dynamic, Image** out) {
 
 gta6rt_status init_one(Image* img) {
     img->init_started = true;
+    ldr::log_info("init enter: %s (base=%p entry=0x%x)", img->name.c_str(), img->base, img->entry_rva);
     if (auto st = gta6rt_loader_run_tls_callbacks(img, DLL_PROCESS_ATTACH); st != GTA6RT_OK) return st;
     if (img->is_dll() && img->entry_rva) {
         gta6rt_guest_args a{};
@@ -240,6 +241,7 @@ gta6rt_status init_one(Image* img) {
             st != GTA6RT_OK)
             return st;
         img->dllmain_ran = true;
+        ldr::log_info("init exit: %s DllMain rax=0x%llx", img->name.c_str(), static_cast<unsigned long long>(r.rax));
         if (static_cast<uint32_t>(r.rax) == 0) {
             ldr::log_error("%s: DllMain(DLL_PROCESS_ATTACH) returned FALSE", img->name.c_str());
             img->initialised = true;

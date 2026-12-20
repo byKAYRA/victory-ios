@@ -429,15 +429,8 @@ void on_signal(int sig, siginfo_t* si, void* ucv) {
     _STRUCT_MCONTEXT64* mc = uc->uc_mcontext;
     FexThread* ft = signal_thread();
     const uint64_t pc = mc->__ss.__pc;
-    if (!ft || !g_ctx || !g_ctx->IsAddressInCodeBuffer(ft->thread, pc)) {
-        chain(sig, si, ucv);
-        return;
-    }
     const uint64_t addr = reinterpret_cast<uint64_t>(si->si_addr);
-    const bool is_write = (mc->__es.__esr >> 6) & 1;
-    if (sig == SIGSEGV || sig == SIGBUS) {
-        const gta6rt_vm_fault_result vr = gta6rt_vm_handle_fault(si->si_addr, is_write ? 1 : 0);
-        if (vr == GTA6RT_VM_FAULT_RETRY) return;
+    if ((sig == SIGSEGV || sig == SIGBUS) && ft && ft->thread) {
         auto* t = ft->thread;
         if (t->JITGuardPage && addr >= t->JITGuardPage && addr < t->JITGuardPage + FEXCore::Utils::HOST_GUARD_PAGE_SIZE) {
             FEXCore::UncheckedLongJump::ManuallyLoadJumpBuf(t->RestartJump, t->JITGuardOverflowArgument, &mc->__ss.__x[0],
@@ -445,6 +438,16 @@ void on_signal(int sig, siginfo_t* si, void* ucv) {
                                                             &mc->__ss.__pc);
             return;
         }
+    }
+    if (!ft || !g_ctx || !g_ctx->IsAddressInCodeBuffer(ft->thread, pc)) {
+        chain(sig, si, ucv);
+        return;
+    }
+    const bool is_write = (mc->__es.__esr >> 6) & 1;
+    if (sig == SIGSEGV || sig == SIGBUS) {
+        const gta6rt_vm_fault_result vr = gta6rt_vm_handle_fault(si->si_addr, is_write ? 1 : 0);
+        if (vr == GTA6RT_VM_FAULT_RETRY) return;
+        auto* t = ft->thread;
         const uint64_t cr = reinterpret_cast<uint64_t>(ft->callret);
         if (addr >= cr && addr < cr + ft->callret_size) {
             mc->__ss.__x[25] = reinterpret_cast<uint64_t>(t->CallRetStackBase) +
@@ -839,6 +842,10 @@ void gta6rt_fex_thunk_entry(void* p) {
     auto& s = ft->frame->State;
     set_fpcr(ft->host_fpcr);
     s.gregs[X::REG_RDI] = s.gregs[X::REG_R11];
+    if (ft->thunk_depth >= 64) {
+        log_line("thunk %s: nesting depth exceeded 64", t->name);
+        abort();
+    }
     ft->thunk_level[ft->thunk_depth++] = ft->depth;
     if (t->native) {
         if (!native_call(t->native, ft->frame)) {

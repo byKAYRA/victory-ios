@@ -19,6 +19,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     private let toggleHudButton = UIButton(type: .system)
     private var pickingSplash = false
     private var pickingPairing = false
+    private var engineRunning = false
     private var baseText = ""
     private var memHostText = "\n  MemoryHost XPC: probing..."
     private var peText = "\n  PE / Splash: drop game files in Files -> VictoryiOS"
@@ -260,12 +261,14 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 
     private func startEngineWithJIT() {
         bootTrace("startEngineWithJIT: entered")
+        engineRunning = true
+        splashView.isHidden = true
         bootButton.isEnabled = false
         peText = "\n  JIT (CS_DEBUGGED): true\n  Preparing Documents/game..."
         refreshLabel()
 
         let layerPtr = Unmanaged.passUnretained(metalView.metalLayer).toOpaque()
-        DispatchQueue.global(qos: .userInitiated).async {
+        let thread = Thread {
             Thread.sleep(forTimeInterval: 0.15)
             self.bootTrace("startEngineWithJIT: arming trap fallback")
             jit_arm_trap_fallback()
@@ -286,7 +289,17 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                             self.peText = "\n  Unpacking (\(idx + 1)/\(vvfsFiles.count)): \(rawName)"
                             self.refreshLabel()
                         }
-                        _ = victory_ios_unpack_vvfs(srcUrl.path, dstUrl.path)
+                        let tmpUrl = dstUrl.appendingPathExtension("tmp")
+                        try? fm.removeItem(at: tmpUrl)
+                        let ok = victory_ios_unpack_vvfs(srcUrl.path, tmpUrl.path)
+                        if ok {
+                            try? fm.moveItem(at: tmpUrl, to: dstUrl)
+                            let sz = ((try? fm.attributesOfItem(atPath: dstUrl.path)[.size]) as? NSNumber)?.uint64Value ?? 0
+                            self.bootTrace("unpack ok: \(rawName) bytes=\(sz)")
+                        } else {
+                            try? fm.removeItem(at: tmpUrl)
+                            self.bootTrace("unpack FAILED: \(rawName)")
+                        }
                     }
                 }
             }
@@ -296,6 +309,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             self.bootTrace("startEngineWithJIT: exeExists=\(exeExists) path=\(exeUrl.path)")
             guard exeExists else {
                 DispatchQueue.main.async {
+                    self.engineRunning = false
                     self.peText = "\n  Missing game_scarlett_master.exe(.vvfs) in Files -> VictoryiOS"
                     self.bootButton.isEnabled = true
                     self.refreshLabel()
@@ -308,15 +322,19 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                 self.refreshLabel()
             }
             Thread.sleep(forTimeInterval: 0.1)
-            self.bootTrace("startEngineWithJIT: calling gta6rt_ios_launch")
+            self.bootTrace("startEngineWithJIT: calling gta6rt_ios_launch (4MB stack)")
             let rc = gta6rt_ios_launch(exeUrl.path, gameDir.path, runDir.path, layerPtr)
             self.bootTrace("startEngineWithJIT: gta6rt_ios_launch returned \(rc)")
             DispatchQueue.main.async {
+                self.engineRunning = false
                 self.peText = "\n  Engine exited with code \(rc)"
                 self.bootButton.isEnabled = true
                 self.refreshLabel()
             }
         }
+        thread.stackSize = 4 * 1024 * 1024
+        thread.qualityOfService = .userInteractive
+        thread.start()
     }
 
     private func tryAutoLoadSplash() {
@@ -324,6 +342,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
         let candidates = [
             docs.appendingPathComponent("xbs_splash.png"),
+            docs.appendingPathComponent("game/xbs_splash.png"),
             docs.appendingPathComponent("Game/xbs_splash.png"),
             docs.appendingPathComponent("GTA6.Xbox.v1.0.2.1/xbs_splash.png"),
         ]
@@ -338,6 +357,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        guard !engineRunning else { return }
         let scale = UIScreen.main.scale
         metalView.metalLayer.drawableSize = CGSize(
             width: metalView.bounds.width * scale,

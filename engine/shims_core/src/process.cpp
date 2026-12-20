@@ -82,6 +82,7 @@ std::u16string quote(const std::u16string& a) {
 
 [[noreturn]] void end_run(int code) {
     const bool running = g_running;
+    RTLOG(ERROR, "process: end_run(code=%d, running=%d)", code, running ? 1 : 0);
     bool expected = false;
     if (g_exited.compare_exchange_strong(expected, true)) {
         g_exit_code = code;
@@ -124,10 +125,12 @@ bool take_exit_lock() {
 }
 
 void WINAPI game_exit(int code) {
+    RTLOG(ERROR, "process: game_exit(%d)", code);
     if (take_exit_lock()) run_atexit_handlers();
     end_run(code);
 }
 void WINAPI game_quick_exit(int code) {
+    RTLOG(ERROR, "process: game_quick_exit(%d)", code);
     take_exit_lock();
     end_run(code);
 }
@@ -136,7 +139,10 @@ void WINAPI game_cexit() {
     std::fflush(nullptr);
 }
 void WINAPI game_c_exit() {}
-void WINAPI game_exit_process(UINT code) { end_run(static_cast<int>(code)); }
+void WINAPI game_exit_process(UINT code) {
+    RTLOG(ERROR, "process: ExitProcess(%u)", code);
+    end_run(static_cast<int>(code));
+}
 
 void WINAPI game_abort() {
     RTLOG(ERROR, "the game called abort()");

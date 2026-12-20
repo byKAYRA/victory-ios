@@ -41,7 +41,12 @@ void d3d12_frame_trampoline(gta6rt_guest_frame* f, void*) {
     using Fn8 = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
     auto fn = reinterpret_cast<Fn8>(g_d3d12_frame_targets[I]);
     const uint64_t* sp = reinterpret_cast<const uint64_t*>(f->rsp);
-    f->rax = fn(f->rcx, f->rdx, f->r8, f->r9, sp[5], sp[6], sp[7], sp[8]);
+    const bool safe_sp = f->rsp && ((f->rsp & 0x3fff) <= (0x4000 - 9 * 8));
+    const uint64_t a4 = safe_sp ? sp[5] : 0;
+    const uint64_t a5 = safe_sp ? sp[6] : 0;
+    const uint64_t a6 = safe_sp ? sp[7] : 0;
+    const uint64_t a7 = safe_sp ? sp[8] : 0;
+    f->rax = fn(f->rcx, f->rdx, f->r8, f->r9, a4, a5, a6, a7);
 }
 
 template <size_t... Is>
@@ -74,7 +79,10 @@ extern "C" gta6rt_status gta6rt_d3d12_vulkan_register(void) {
             x.kind = GTA6RT_SHIM_CODE_NATIVE;
             x.target = e.fn;
 #else
-            if (i >= kMaxD3d12FrameSlots) continue;
+            if (i >= kMaxD3d12FrameSlots) {
+                std::fprintf(stderr, "[rt] d3d12: ERROR slot limit %zu exceeded dropping %s\n", kMaxD3d12FrameSlots, e.name);
+                continue;
+            }
             x.kind = GTA6RT_SHIM_CODE_FRAME;
             g_d3d12_frame_targets[i] = e.fn;
             x.target = reinterpret_cast<const void*>(table[i]);

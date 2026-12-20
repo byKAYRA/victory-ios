@@ -101,7 +101,22 @@ void gdk_frame_trampoline(gta6rt_guest_frame* f, void*) {
     using Fn8 = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
     auto fn = reinterpret_cast<Fn8>(g_gdk_frame_targets[I]);
     const uint64_t* sp = reinterpret_cast<const uint64_t*>(f->rsp);
-    f->rax = fn(f->rcx, f->rdx, f->r8, f->r9, sp[5], sp[6], sp[7], sp[8]);
+    const bool safe_sp = f->rsp && ((f->rsp & 0x3fff) <= (0x4000 - 9 * 8));
+    const uint64_t a4 = safe_sp ? sp[5] : 0;
+    const uint64_t a5 = safe_sp ? sp[6] : 0;
+    const uint64_t a6 = safe_sp ? sp[7] : 0;
+    const uint64_t a7 = safe_sp ? sp[8] : 0;
+    f->rax = fn(f->rcx, f->rdx, f->r8, f->r9, a4, a5, a6, a7);
+}
+
+void* g_analytics_target = nullptr;
+void gdk_analytics_sret_entry(gta6rt_guest_frame* f, void*) {
+    struct Raw144 { uint8_t b[144]; };
+    using Fn = Raw144 (*)();
+    if (!f->rcx || !g_analytics_target) return;
+    auto fn = reinterpret_cast<Fn>(g_analytics_target);
+    *reinterpret_cast<Raw144*>(f->rcx) = fn();
+    f->rax = f->rcx;
 }
 
 template <size_t... Is>
@@ -138,14 +153,23 @@ extern "C" gta6rt_status gta6rt_shims_gdk_register(void) {
         } ctx{dlls, &slot, table};
         rt::gdk::for_each_entry([](void* u, const ::rt::shims::Entry& e) {
             auto* c = static_cast<Ctx*>(u);
-            if (*c->slot >= kMaxGdkFrameSlots) return;
+            if (*c->slot >= kMaxGdkFrameSlots) {
+                std::fprintf(stderr, "[rt] shims_gdk: ERROR slot limit %zu exceeded dropping %s!%s\n",
+                             kMaxGdkFrameSlots, e.dll, e.name);
+                return;
+            }
             Dll& d = (*c->dlls)[e.dll];
             d.names.emplace_back(e.name);
             gta6rt_shim_export x{};
             if (e.name[0] == '#') x.ordinal = static_cast<uint16_t>(std::strtoul(e.name + 1, nullptr, 10));
             x.kind = GTA6RT_SHIM_CODE_FRAME;
-            g_gdk_frame_targets[*c->slot] = e.fn;
-            x.target = reinterpret_cast<const void*>(c->table[(*c->slot)++]);
+            if (std::strcmp(e.name, "XSystemGetAnalyticsInfo") == 0) {
+                g_analytics_target = e.fn;
+                x.target = reinterpret_cast<const void*>(&gdk_analytics_sret_entry);
+            } else {
+                g_gdk_frame_targets[*c->slot] = e.fn;
+                x.target = reinterpret_cast<const void*>(c->table[(*c->slot)++]);
+            }
             d.exports.push_back(x);
         }, &ctx);
         for (auto& [name, d] : *dlls) {

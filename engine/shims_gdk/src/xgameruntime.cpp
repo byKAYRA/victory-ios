@@ -12,6 +12,7 @@
 // QueryApiImpl, as libHttpClient.GDK.dll's do, so "xgameruntime.dll" below is the only module name needed. The name
 // occurs in the image as a UTF-16 string, which would be a run-time load.
 #include <windows.h>
+#include "com_thunk.h"
 
 #include <algorithm>
 #include <atomic>
@@ -260,7 +261,16 @@ HRESULT STDMETHODCALLTYPE error_report(void*, HRESULT hr, const char* message) {
         std::fprintf(stderr, "[rt] xgameruntime: XErrorReport(0x%08x, %s)\n", static_cast<unsigned>(hr),
                      message ? message : "(null)");
     std::lock_guard<std::mutex> lock(g_error_mutex);
-    if (XErrorCallback cb = g_error_callback.load()) cb(hr, message, g_error_context.load());
+    if (XErrorCallback cb = g_error_callback.load()) {
+#if defined(__x86_64__)
+        cb(hr, message, g_error_context.load());
+#else
+        gta6rt_isa_call_guest4(static_cast<gta6rt_gva>(reinterpret_cast<uintptr_t>(cb)),
+                               static_cast<uint64_t>(static_cast<uint32_t>(hr)),
+                               reinterpret_cast<uint64_t>(message),
+                               reinterpret_cast<uint64_t>(g_error_context.load()), 0);
+#endif
+    }
     return S_OK;
 }
 
@@ -611,6 +621,15 @@ RuntimeObject* const* measured_objects();  // XGameRuntimeFeatureImpl and XSyste
 
 // The object this file hands out for a class id, or null when the class isn't one of this file's.
 RuntimeObject* find_object(const GUID& class_id) {
+#if !defined(__x86_64__)
+    static std::once_flag s_thunk_once;
+    std::call_once(s_thunk_once, [] {
+        g_threading.vtable = rt::gdk::thunk_com_vtable(kThreadingVtable, "IXThreading");
+        g_error.vtable = rt::gdk::thunk_com_vtable(kErrorVtable, "IXError");
+        g_networking.vtable = rt::gdk::thunk_com_vtable(kNetworkingVtable, "IXNetworking");
+        g_persistent_storage.vtable = rt::gdk::thunk_com_vtable(kPersistentStorageVtable, "IXPersistentStorage");
+    });
+#endif
     for (RuntimeObject* o : {&g_threading, &g_error, &g_networking, &g_persistent_storage, &system_object(),
                              &package_object(), &game_object()})
         if (class_id == *o->class_id) return o;
@@ -634,10 +653,15 @@ bool query_served(const GUID& class_id, REFIID interface_id, void** out, HRESULT
 
 // Whether QueryApiImpl serves the class, whichever file serves it (the reference taken to find out is released).
 bool class_served(const GUID& class_id) {
+#if !defined(__x86_64__)
+    if (find_object(class_id)) return true;
+#endif
     void* obj = nullptr;
     HRESULT hr = S_OK;
     if (!query_served(class_id, kIUnknown, &obj, &hr)) return false;
+#if defined(__x86_64__)
     if (obj) (*static_cast<ULONG(STDMETHODCALLTYPE* const* const*)(void*)>(obj))[2](obj);   // Release
+#endif
     return true;
 }
 
@@ -645,7 +669,16 @@ HRESULT WINAPI QueryApiImpl(const GUID* class_id, REFIID interface_id, void** ou
     if (out) *out = nullptr;
     if (class_id && out) {
         HRESULT hr = S_OK;
-        if (query_served(*class_id, interface_id, out, &hr)) return hr;
+        if (query_served(*class_id, interface_id, out, &hr)) {
+            char cls[40], iid[40];
+            print_guid(cls, class_id);
+            print_guid(iid, &interface_id);
+            static std::atomic<int> s_ok_logged{0};
+            if (s_ok_logged.fetch_add(1) < 64)
+                std::fprintf(stderr, "[rt] xgameruntime: QueryApiImpl(class %s, interface %s) -> served hr=0x%08lx obj=%p\n",
+                             cls, iid, static_cast<unsigned long>(hr), *out);
+            return hr;
+        }
     }
     char cls[40], iid[40];
     print_guid(cls, class_id);
@@ -721,7 +754,7 @@ uint64_t __stdcall XSystemGetAppMemoryUsageLimit() {
         char* end = nullptr;
         unsigned long long mib = std::strtoull(env.c_str(), &end, 10);
         if (errno == 0 && end != env.c_str() && *end == '\0' && mib > 0) {
-            if (mib < 2048ULL) mib = 2048ULL;
+            if (mib < 512ULL) mib = 512ULL;
             if (mib > 65536ULL) mib = 65536ULL;
             return static_cast<uint64_t>(mib) * 1024ULL * 1024ULL;
         }
@@ -824,7 +857,7 @@ const void* const kSystemVtable[] = {
 static_assert(std::size(kSystemVtable) == 9, "IUnknown + the six methods IXSystemImpl5 is known to have");
 
 RuntimeObject& system_object() {
-    static RuntimeObject object{kSystemVtable, &kSystemClass, kSystemIids};
+    static RuntimeObject object{rt::gdk::thunk_com_vtable(kSystemVtable, "IXSystem"), &kSystemClass, kSystemIids};
     return object;
 }
 
@@ -1396,7 +1429,15 @@ HRESULT STDMETHODCALLTYPE pkg_enumerate_chunk_availability(void*, const char* id
             selector.type = kSelectorLanguage;
             selector.text = locale.c_str();
             ++reported;
+#if defined(__x86_64__)
             if (!callback(context, &selector, kChunkReady)) break;
+#else
+            const uint64_t go = gta6rt_isa_call_guest4(static_cast<gta6rt_gva>(reinterpret_cast<uintptr_t>(callback)),
+                                                       reinterpret_cast<uint64_t>(context),
+                                                       reinterpret_cast<uint64_t>(&selector),
+                                                       static_cast<uint64_t>(kChunkReady), 0);
+            if (!(go & 0xff)) break;
+#endif
         }
     }
     static std::atomic<bool> s_logged{false};
@@ -1608,7 +1649,7 @@ static_assert(std::size(kPackageVtable) == 42,
               "IUnknown + IXPackageImpl's 32 + IXPackageImpl2's 4 + IXPackageImpl3's 2 + IXPackageImpl4's 1");
 
 RuntimeObject& package_object() {
-    static RuntimeObject object{kPackageVtable, &kPackageClass, kPackageIids};
+    static RuntimeObject object{rt::gdk::thunk_com_vtable(kPackageVtable, "IXPackage"), &kPackageClass, kPackageIids};
     return object;
 }
 
@@ -1689,7 +1730,7 @@ const void* const kGameVtable[] = {
 static_assert(std::size(kGameVtable) == 6, "IUnknown + IXGameImpl3's 3 methods");
 
 RuntimeObject& game_object() {
-    static RuntimeObject object{kGameVtable, &kGameClass, kGameIids};
+    static RuntimeObject object{rt::gdk::thunk_com_vtable(kGameVtable, "IXGame"), &kGameClass, kGameIids};
     return object;
 }
 
@@ -1796,6 +1837,13 @@ RuntimeObject g_game_runtime_feature{kGameRuntimeFeatureVtable, &kGameRuntimeFea
 RuntimeObject g_system_analytics{kSystemAnalyticsVtable, &kSystemAnalyticsClass, nullptr};
 
 RuntimeObject* const* measured_objects() {
+#if !defined(__x86_64__)
+    static std::once_flag s_meas_once;
+    std::call_once(s_meas_once, [] {
+        g_game_runtime_feature.vtable = rt::gdk::thunk_com_vtable(kGameRuntimeFeatureVtable, "IXGameRuntimeFeature");
+        g_system_analytics.vtable = rt::gdk::thunk_com_vtable(kSystemAnalyticsVtable, "IXSystemAnalytics");
+    });
+#endif
     static RuntimeObject* const objects[] = {&g_game_runtime_feature, &g_system_analytics, nullptr};
     return objects;
 }

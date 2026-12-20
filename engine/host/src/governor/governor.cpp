@@ -12,6 +12,10 @@
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <sys/sysctl.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -693,6 +697,26 @@ Budget compute_budget(uint64_t own_footprint) {
     Budget b;
     size_t n = sizeof b.physical;
     sysctlbyname("hw.memsize", &b.physical, &n, nullptr, 0);
+#if TARGET_OS_IPHONE
+    const uint64_t proc_avail = static_cast<uint64_t>(os_proc_available_memory());
+    b.os_reserve = std::min<uint64_t>(b.physical / 4, 1536ull << 20);
+    b.static_ceiling = b.physical > b.os_reserve ? b.physical - b.os_reserve : b.physical / 2;
+    b.available_now = proc_avail;
+    const uint64_t keep = 128ull << 20;
+    const uint64_t dyn = own_footprint + proc_avail;
+    b.dynamic_ceiling = dyn > keep ? dyn - keep : dyn;
+    b.title_s = kTitleS;
+    b.title_x = kTitleX;
+    b.host_add = kHostAdd;
+    uint64_t fixed = 0;
+    if (g_opt.budget != "auto" && parse_size(g_opt.budget.c_str(), &fixed)) {
+        b.fixed = true;
+        b.budget = fixed;
+        return b;
+    }
+    b.budget = std::max<uint64_t>(512ull << 20, std::min(b.static_ceiling, b.dynamic_ceiling));
+    return b;
+#else
     b.os_reserve = std::clamp<uint64_t>(b.physical / 4, 4 * kGiB, 8 * kGiB);
     b.static_ceiling = b.physical > b.os_reserve ? b.physical - b.os_reserve : b.physical / 2;
     b.available_now = uint64_t(double(memorystatus_level()) / 100.0 * double(b.physical));
@@ -710,6 +734,7 @@ Budget compute_budget(uint64_t own_footprint) {
     }
     b.budget = std::max<uint64_t>(4 * kGiB, std::min(b.static_ceiling, b.dynamic_ceiling));
     return b;
+#endif
 }
 
 const char* profile_for_budget(const Budget& b, std::string* why) {

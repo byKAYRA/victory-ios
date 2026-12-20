@@ -559,6 +559,8 @@ gta6rt_status guest_address(const std::string& dll_lower, const std::string& nam
             desc.kind = GTA6RT_THUNK_FRAME;
             desc.fn = reinterpret_cast<const void*>(f.frame);
         } else {
+            gta6rt_log(GTA6RT_LOG_WARN, "shims", "arm64: %s!%s has fn-only row (no frame adapter); degrading to unimplemented stub",
+                       dll_lower.c_str(), name.c_str());
             free(dbg);
             goto stub;
         }
