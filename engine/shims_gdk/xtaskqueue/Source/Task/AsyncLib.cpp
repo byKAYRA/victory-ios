@@ -403,6 +403,8 @@ private:
     }
 };
 
+extern "C" bool XTaskQueueTryInvokeGuest1(uint64_t target, uint64_t a1);
+
 static void CALLBACK CompletionCallback(_In_ void* context, _In_ bool canceled);
 static void CALLBACK WorkerCallback(_In_ void* context, _In_ bool canceled);
 static void SignalWait(_In_ AsyncStateRef const& state);
