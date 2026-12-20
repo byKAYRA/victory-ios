@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -66,7 +67,7 @@ inline const void* const* wrap_vtable(const void* const* raw, size_t count, cons
         gta6rt_thunk_desc desc{};
         desc.kind = GTA6RT_THUNK_FRAME;
         desc.fn = reinterpret_cast<const void*>(tbl[slot]);
-        desc.name = name;
+        desc.debug_name = strdup(name);
         gta6rt_gva addr = 0;
         const gta6rt_status st = gta6rt_isa_make_thunk(&desc, &addr);
         if (st != GTA6RT_OK) {
