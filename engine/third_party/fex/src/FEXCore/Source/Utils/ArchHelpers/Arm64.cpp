@@ -12,6 +12,9 @@
 
 #include <atomic>
 #include <cstdint>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 namespace FEXCore::ArchHelpers::Arm64 {
 constexpr uint32_t CASPAL_MASK = 0xBF'E0'FC'00;
@@ -2105,22 +2108,23 @@ std::optional<int32_t> HandleUnalignedAccess(FEXCore::Core::InternalThreadState*
   // Multiple threads can be attempting to handle the SIGBUS or even be executing the code being backpatched.
   FEXCore::Utils::SpinWaitLock::UniqueSpinMutex lk(&InlineTail->SpinLockFutex);
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  extern "C" ptrdiff_t ios_jit_write_offset(const void* rx_ptr);
+  auto jit_rw_ref = [](uint32_t* rx) -> uint32_t& {
+    return *reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(rx) + ios_jit_write_offset(rx));
+  };
+#else
+  auto jit_rw_ref = [](uint32_t* rx) -> uint32_t& {
+    return *rx;
+  };
+#endif
+
   if ((Instr & LDAXR_MASK) == LDAR_INST ||  // LDAR*
       (Instr & LDAXR_MASK) == LDAPR_INST) { // LDAPR*
     uint32_t LDR = LDR_INST;
     LDR |= Size << 30;
     LDR |= AddrReg << 5;
     LDR |= DataReg;
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-    extern "C" ptrdiff_t ios_jit_write_offset(const void* rx_ptr);
-    auto jit_rw_ref = [](uint32_t* rx) -> uint32_t& {
-      return *reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(rx) + ios_jit_write_offset(rx));
-    };
-#else
-    auto jit_rw_ref = [](uint32_t* rx) -> uint32_t& {
-      return *rx;
-    };
-#endif
 
     if (HandleType != UnalignedHandlerType::NonAtomic) {
       // Ordering matters with cross-thread visibility!
