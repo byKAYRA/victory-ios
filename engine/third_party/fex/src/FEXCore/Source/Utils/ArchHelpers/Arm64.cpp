@@ -14,6 +14,9 @@
 #include <cstdint>
 #ifdef __APPLE__
 #include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+extern "C" ptrdiff_t ios_jit_write_offset(const void* rx_ptr);
+#endif
 #endif
 
 namespace FEXCore::ArchHelpers::Arm64 {
@@ -2109,7 +2112,6 @@ std::optional<int32_t> HandleUnalignedAccess(FEXCore::Core::InternalThreadState*
   FEXCore::Utils::SpinWaitLock::UniqueSpinMutex lk(&InlineTail->SpinLockFutex);
 
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-  extern "C" ptrdiff_t ios_jit_write_offset(const void* rx_ptr);
   auto jit_rw_ref = [](uint32_t* rx) -> uint32_t& {
     return *reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(rx) + ios_jit_write_offset(rx));
   };
