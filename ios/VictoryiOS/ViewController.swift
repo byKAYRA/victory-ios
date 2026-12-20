@@ -21,6 +21,27 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     private var baseText = ""
     private var memHostText = "\n  MemoryHost XPC: probing..."
     private var peText = "\n  PE / Splash: drop game files in Files -> VictoryiOS"
+    private static let traceLock = NSLock()
+
+    private func bootTrace(_ msg: String) {
+        NSLog("[VictoryTrace] %@", msg)
+        Self.traceLock.lock()
+        defer { Self.traceLock.unlock() }
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let logUrl = docs.appendingPathComponent("boot_trace.log")
+        let line = String(format: "%.3f %@\n", Date().timeIntervalSince1970, msg)
+        guard let data = line.data(using: .utf8) else { return }
+        if FileManager.default.fileExists(atPath: logUrl.path) {
+            if let fh = try? FileHandle(forWritingTo: logUrl) {
+                _ = try? fh.seekToEnd()
+                try? fh.write(contentsOf: data)
+                try? fh.synchronize()
+                try? fh.close()
+            }
+        } else {
+            try? data.write(to: logUrl, options: .atomic)
+        }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -133,20 +154,27 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         bootButton.isEnabled = false
         peText = "\n  Built-in JIT (MadeiraJITHelper) başlatılıyor..."
         refreshLabel()
+        bootTrace("bootGame: sending enable pid=\(getpid()) pairingBytes=\(pairingData.count) scriptB64Len=\(scriptB64.count)")
         let req = MadeiraJITRequest.enable(
             targetPID: getpid(),
             pairingData: pairingData,
             scriptBase64: scriptB64
         )
         MadeiraBuiltInJIT.send(req, started: { [weak self] in
+            self?.bootTrace("MadeiraBuiltInJIT started callback")
             DispatchQueue.global(qos: .userInitiated).async {
-                for _ in 0..<80 {
+                for i in 0..<80 {
                     if jit_check_debugged() {
+                        self?.bootTrace("jit_check_debugged() == true at iter \(i)")
                         DispatchQueue.main.async { self?.startEngineWithJIT() }
                         return
                     }
+                    if i == 0 || i == 20 || i == 50 {
+                        self?.bootTrace("jit_check_debugged() == false at iter \(i)")
+                    }
                     Thread.sleep(forTimeInterval: 0.1)
                 }
+                self?.bootTrace("JIT timeout after 8s")
                 DispatchQueue.main.async {
                     self?.peText = "\n  JIT zaman aşımı (LocalDevVPN açık ve pairing dosyası geçerli olmalı)."
                     self?.bootButton.isEnabled = true
@@ -154,6 +182,12 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                 }
             }
         }, completion: { [weak self] result in
+            switch result {
+            case .success(let resp):
+                self?.bootTrace("MadeiraBuiltInJIT completion success=\(resp.success) msg=\(resp.message)")
+            case .failure(let err):
+                self?.bootTrace("MadeiraBuiltInJIT completion failure=\(err.localizedDescription)")
+            }
             if case .failure(let err) = result, !jit_check_debugged() {
                 DispatchQueue.main.async {
                     self?.peText = "\n  Built-in JIT hatası: \(err.localizedDescription)"
@@ -182,12 +216,15 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     private func startEngineWithJIT() {
+        bootTrace("startEngineWithJIT: entered")
         bootButton.isEnabled = false
         peText = "\n  JIT (CS_DEBUGGED): true\n  Preparing Documents/game..."
         refreshLabel()
 
         let layerPtr = Unmanaged.passUnretained(metalView.metalLayer).toOpaque()
         DispatchQueue.global(qos: .userInitiated).async {
+            Thread.sleep(forTimeInterval: 0.15)
+            self.bootTrace("startEngineWithJIT: arming trap fallback")
             jit_arm_trap_fallback()
             let fm = FileManager.default
             guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
@@ -212,7 +249,9 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             }
 
             let exeUrl = gameDir.appendingPathComponent("game_scarlett_master.exe")
-            guard fm.fileExists(atPath: exeUrl.path) else {
+            let exeExists = fm.fileExists(atPath: exeUrl.path)
+            self.bootTrace("startEngineWithJIT: exeExists=\(exeExists) path=\(exeUrl.path)")
+            guard exeExists else {
                 DispatchQueue.main.async {
                     self.peText = "\n  Missing game_scarlett_master.exe(.vvfs) in Files -> VictoryiOS"
                     self.bootButton.isEnabled = true
@@ -225,7 +264,10 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                 self.peText = "\n  Booting game_scarlett_master.exe (JIT=true)..."
                 self.refreshLabel()
             }
+            Thread.sleep(forTimeInterval: 0.1)
+            self.bootTrace("startEngineWithJIT: calling gta6rt_ios_launch")
             let rc = gta6rt_ios_launch(exeUrl.path, gameDir.path, runDir.path, layerPtr)
+            self.bootTrace("startEngineWithJIT: gta6rt_ios_launch returned \(rc)")
             DispatchQueue.main.async {
                 self.peText = "\n  Engine exited with code \(rc)"
                 self.bootButton.isEnabled = true

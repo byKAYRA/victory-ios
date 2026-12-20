@@ -1252,6 +1252,16 @@ int main(int argc, char** argv) {
 #ifdef GTA6RT_IOS_HOST
 extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, const char* run_dir, void* metal_layer) {
     if (!exe_path || !package_dir || !run_dir) return 2;
+    {
+        std::string engine_log = std::string(run_dir) + "/../engine.log";
+        if (freopen(engine_log.c_str(), "w", stdout)) {
+            setvbuf(stdout, nullptr, _IONBF, 0);
+        }
+        if (freopen(engine_log.c_str(), "a", stderr)) {
+            setvbuf(stderr, nullptr, _IONBF, 0);
+        }
+        fprintf(stderr, "[gta6rt_ios_launch] exe=%s package=%s run=%s\n", exe_path, package_dir, run_dir);
+    }
     gta6rt_metal_ios_set_layer(metal_layer);
     setenv("LEONIDA_CONSOLE_PROFILE", "series-s", 1);
     setenv("LEONIDA_TITLE_MEMORY_MB", "1536", 1);
