@@ -87,29 +87,15 @@ void MetalShaders::stop(unsigned) {
 MetalShaders::Library MetalShaders::load_locked(const std::string& path, std::string* error) {
     if (auto it = by_path_.find(path); it != by_path_.end()) return it->second;
     const auto start = std::chrono::steady_clock::now();
-    std::ifstream in(path, std::ios::binary);
-    std::vector<std::uint8_t> bytes;
-    if (in) {
-        in.seekg(0, std::ios::end);
-        const std::streamoff size = in.tellg();
-        if (size > 0) {
-            bytes.resize(static_cast<std::size_t>(size));
-            in.seekg(0, std::ios::beg);
-            in.read(reinterpret_cast<char*>(bytes.data()), size);
-            bytes.resize(static_cast<std::size_t>(in.gcount()));
-        }
-    }
-    if (bytes.empty()) {
-        if (error) *error = "metallib missing or empty: " + path;
-        return {};
-    }
     std::string why;
     std::unique_ptr<gpu::ShaderLibrary> lib;
-    // A metallib with a sibling .msl (the recipe's MSL for it, shipped by an overlay) is built from that text instead:
-    // port/metal can only wrap a rect-list vertex function whose source it has (build_rect), and a metallib has none.
+    // A metallib with a sibling .msl (the recipe's MSL for it, shipped by an overlay or iOS pack) is built from that
+    // text instead: port/metal can only wrap a rect-list vertex function whose source it has (build_rect), and on iOS
+    // pre-translated .msl packs work without needing macOS metallib compilation.
     const std::string msl_path =
         path.size() > 9 && path.compare(path.size() - 9, 9, ".metallib") == 0 ? path.substr(0, path.size() - 9) + ".msl" : "";
-    if (!msl_path.empty() && exists(msl_path)) {
+    const bool has_msl = !msl_path.empty() && exists(msl_path);
+    if (has_msl) {
         std::ifstream msl_in(msl_path, std::ios::binary);
         std::string source;
         if (msl_in) {
@@ -134,10 +120,28 @@ MetalShaders::Library MetalShaders::load_locked(const std::string& path, std::st
             std::fprintf(stderr, "[rt] d3d12-metal: shader library from MSL source %s: %s\n", msl_path.c_str(),
                          lib ? "ok (deferred compile)" : why.c_str());
     }
-    if (!lib) lib = device_.create_library_metallib(bytes, &why);
     if (!lib) {
-        if (error) *error = "Metal refused " + path + ": " + why;
-        return {};
+        std::ifstream in(path, std::ios::binary);
+        std::vector<std::uint8_t> bytes;
+        if (in) {
+            in.seekg(0, std::ios::end);
+            const std::streamoff size = in.tellg();
+            if (size > 0) {
+                bytes.resize(static_cast<std::size_t>(size));
+                in.seekg(0, std::ios::beg);
+                in.read(reinterpret_cast<char*>(bytes.data()), size);
+                bytes.resize(static_cast<std::size_t>(in.gcount()));
+            }
+        }
+        if (bytes.empty()) {
+            if (error) *error = has_msl ? ("Metal refused " + msl_path + ": " + why) : ("metallib missing or empty: " + path);
+            return {};
+        }
+        lib = device_.create_library_metallib(bytes, &why);
+        if (!lib) {
+            if (error) *error = "Metal refused " + path + ": " + why;
+            return {};
+        }
     }
     Library out;
     if (!lib->source().empty()) {

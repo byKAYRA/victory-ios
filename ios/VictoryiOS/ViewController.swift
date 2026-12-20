@@ -16,10 +16,12 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     private let inspectButton = UIButton(type: .system)
     private let splashButton = UIButton(type: .system)
     private let bootButton = UIButton(type: .system)
+    private let wifiSyncButton = UIButton(type: .system)
     private let toggleHudButton = UIButton(type: .system)
     private var pickingSplash = false
     private var pickingPairing = false
     private var engineRunning = false
+    private var syncing = false
     private var baseText = ""
     private var memHostText = "\n  MemoryHost XPC: probing..."
     private var peText = "\n  PE / Splash: drop game files in Files -> VictoryiOS"
@@ -75,11 +77,13 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         configureButton(inspectButton, title: "Inspect PE / .vvfs", color: .systemBlue, action: #selector(pickPeFile))
         configureButton(splashButton, title: "Load Splash (xbs_splash.png)", color: .systemIndigo, action: #selector(pickSplash))
         configureButton(bootButton, title: "Boot GTA 6 (FEXCore + Metal)", color: .systemGreen, action: #selector(bootGame))
+        configureButton(wifiSyncButton, title: "Wi-Fi Sync (PC -> iPhone)", color: .systemTeal, action: #selector(promptWifiSync))
         configureButton(toggleHudButton, title: "HUD", color: UIColor.darkGray.withAlphaComponent(0.85), action: #selector(toggleHud))
         view.addSubview(toggleHudButton)
         hudContainer.addSubview(inspectButton)
         hudContainer.addSubview(splashButton)
         hudContainer.addSubview(bootButton)
+        hudContainer.addSubview(wifiSyncButton)
 
         NSLayoutConstraint.activate([
             hudContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
@@ -90,6 +94,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             label.leadingAnchor.constraint(equalTo: hudContainer.leadingAnchor, constant: 14),
             label.trailingAnchor.constraint(equalTo: hudContainer.trailingAnchor, constant: -14),
             label.topAnchor.constraint(equalTo: hudContainer.topAnchor, constant: 14),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: wifiSyncButton.topAnchor, constant: -10),
 
             inspectButton.leadingAnchor.constraint(equalTo: hudContainer.leadingAnchor, constant: 14),
             inspectButton.trailingAnchor.constraint(equalTo: hudContainer.centerXAnchor, constant: -6),
@@ -105,6 +110,11 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             bootButton.trailingAnchor.constraint(equalTo: hudContainer.trailingAnchor, constant: -14),
             bootButton.bottomAnchor.constraint(equalTo: inspectButton.topAnchor, constant: -10),
             bootButton.heightAnchor.constraint(equalToConstant: 48),
+
+            wifiSyncButton.leadingAnchor.constraint(equalTo: hudContainer.leadingAnchor, constant: 14),
+            wifiSyncButton.trailingAnchor.constraint(equalTo: hudContainer.trailingAnchor, constant: -14),
+            wifiSyncButton.bottomAnchor.constraint(equalTo: bootButton.topAnchor, constant: -10),
+            wifiSyncButton.heightAnchor.constraint(equalToConstant: 42),
 
             toggleHudButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
             toggleHudButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
@@ -128,6 +138,239 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 
     @objc private func toggleHud() {
         hudContainer.isHidden.toggle()
+    }
+
+    private struct SyncManifest: Decodable {
+        let version: Int
+        let files: [SyncFile]
+    }
+
+    private struct SyncFile: Decodable {
+        let path: String
+        let size: UInt64
+        let orig_size: UInt64?
+    }
+
+    private static let urlSegmentAllowed: CharacterSet = {
+        var cs = CharacterSet.alphanumerics
+        cs.insert(charactersIn: "-._~")
+        return cs
+    }()
+
+    @objc private func promptWifiSync() {
+        guard !engineRunning && !syncing else { return }
+        let defaults = UserDefaults.standard
+        let saved = defaults.string(forKey: "victory_sync_url") ?? "http://192.168.1.106:8765"
+        let alert = UIAlertController(
+            title: "Wi-Fi Sync",
+            message: "Bilgisayarda python tools/lan_serve.py çalışıyor olmalı. Yerel URL girin:",
+            preferredStyle: .alert
+        )
+        alert.addTextField { tf in
+            tf.text = saved
+            tf.placeholder = "http://192.168.1.106:8765"
+            tf.keyboardType = .URL
+            tf.autocorrectionType = .no
+            tf.autocapitalizationType = .none
+        }
+        alert.addAction(UIAlertAction(title: "İptal", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Sync", style: .default) { [weak self, weak alert] _ in
+            guard let self, let raw = alert?.textFields?.first?.text else { return }
+            var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while trimmed.hasSuffix("/") { trimmed.removeLast() }
+            guard !trimmed.isEmpty, let baseURL = URL(string: trimmed),
+                  let scheme = baseURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+                self.peText = "\n  Geçersiz URL: \(raw)"
+                self.refreshLabel()
+                return
+            }
+            defaults.set(trimmed, forKey: "victory_sync_url")
+            self.startWifiSync(baseURLString: trimmed)
+        })
+        present(alert, animated: true)
+    }
+
+    private func buildSyncFileURL(baseURLString: String, relPath: String) -> URL? {
+        let parts = relPath.split(separator: "/", omittingEmptySubsequences: false)
+        var encoded: [String] = []
+        encoded.reserveCapacity(parts.count)
+        for seg in parts {
+            let s = String(seg)
+            guard !s.isEmpty, s != ".", s != "..", !s.contains("\\") else { return nil }
+            guard let enc = s.addingPercentEncoding(withAllowedCharacters: Self.urlSegmentAllowed) else { return nil }
+            encoded.append(enc)
+        }
+        return URL(string: baseURLString + "/" + encoded.joined(separator: "/"))
+    }
+
+    private func fileSize(at url: URL) -> UInt64? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let sz = attrs[.size] as? NSNumber else { return nil }
+        return sz.uint64Value
+    }
+
+    private func startWifiSync(baseURLString: String) {
+        syncing = true
+        wifiSyncButton.isEnabled = false
+        bootButton.isEnabled = false
+        UIApplication.shared.isIdleTimerDisabled = true
+        peText = "\n  Wi-Fi Sync: bağlanılıyor \(baseURLString)/manifest.json ..."
+        refreshLabel()
+        bootTrace("wifiSync: start \(baseURLString)")
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 20
+            cfg.timeoutIntervalForResource = 3600
+            cfg.waitsForConnectivity = false
+            let session = URLSession(configuration: cfg)
+            defer {
+                session.finishTasksAndInvalidate()
+                DispatchQueue.main.async {
+                    self.syncing = false
+                    self.wifiSyncButton.isEnabled = true
+                    self.bootButton.isEnabled = !self.engineRunning
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    self.tryAutoLoadSplash()
+                    self.refreshLabel()
+                }
+            }
+
+            guard let manifestURL = URL(string: baseURLString + "/manifest.json") else {
+                DispatchQueue.main.async { self.peText = "\n  Wi-Fi Sync: geçersiz manifest URL" }
+                return
+            }
+
+            let manifestSem = DispatchSemaphore(value: 0)
+            var manifestData: Data?
+            var manifestErr: Error?
+            var manifestStatus = 0
+            session.dataTask(with: manifestURL) { data, resp, err in
+                manifestStatus = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                manifestData = data
+                manifestErr = err
+                manifestSem.signal()
+            }.resume()
+            manifestSem.wait()
+
+            if let manifestErr {
+                self.bootTrace("wifiSync: manifest error \(manifestErr.localizedDescription)")
+                DispatchQueue.main.async {
+                    self.peText = "\n  Wi-Fi Sync hatası: \(manifestErr.localizedDescription)"
+                }
+                return
+            }
+            guard manifestStatus == 200, let manifestData,
+                  let manifest = try? JSONDecoder().decode(SyncManifest.self, from: manifestData) else {
+                self.bootTrace("wifiSync: bad manifest status=\(manifestStatus)")
+                DispatchQueue.main.async {
+                    self.peText = "\n  Wi-Fi Sync: manifest okunamadı (HTTP \(manifestStatus))"
+                }
+                return
+            }
+
+            let fm = FileManager.default
+            guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+            let gameDir = docs.appendingPathComponent("game", isDirectory: true)
+            try? fm.createDirectory(at: gameDir, withIntermediateDirectories: true)
+
+            let total = manifest.files.count
+            let totalBytes = manifest.files.reduce(UInt64(0)) { $0 + $1.size }
+            var doneBytes: UInt64 = 0
+            var downloaded = 0
+            var skipped = 0
+            var failed = 0
+            self.bootTrace("wifiSync: manifest files=\(total) bytes=\(totalBytes)")
+
+            for (idx, item) in manifest.files.enumerated() {
+                guard let remoteURL = self.buildSyncFileURL(baseURLString: baseURLString, relPath: item.path) else {
+                    failed += 1
+                    self.bootTrace("wifiSync: rejected unsafe path \(item.path)")
+                    continue
+                }
+                let isTopVvfs = !item.path.contains("/") && item.path.lowercased().hasSuffix(".vvfs")
+                let dstUrl: URL
+                if isTopVvfs {
+                    dstUrl = docs.appendingPathComponent(item.path)
+                    let inGameVvfs = gameDir.appendingPathComponent(item.path)
+                    let rawName = String(item.path.dropLast(5))
+                    let inGameRaw = gameDir.appendingPathComponent(rawName)
+                    let haveOrig = item.orig_size.map { $0 > 0 && self.fileSize(at: inGameRaw) == $0 } ?? false
+                    if self.fileSize(at: dstUrl) == item.size || self.fileSize(at: inGameVvfs) == item.size || haveOrig {
+                        skipped += 1
+                        doneBytes += item.size
+                        continue
+                    }
+                } else {
+                    dstUrl = gameDir.appendingPathComponent(item.path)
+                    if self.fileSize(at: dstUrl) == item.size {
+                        skipped += 1
+                        doneBytes += item.size
+                        continue
+                    }
+                    try? fm.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
+                }
+
+                if idx == 0 || idx == total - 1 || item.size >= (1 << 20) || (downloaded % 10 == 0) {
+                    let mbDone = Double(doneBytes) / (1024.0 * 1024.0)
+                    let mbTot = Double(totalBytes) / (1024.0 * 1024.0)
+                    let msg = String(format: "\n  Sync (%d/%d) %.1f/%.1f MB\n  %@", idx + 1, total, mbDone, mbTot, item.path)
+                    DispatchQueue.main.async {
+                        self.peText = msg
+                        self.refreshLabel()
+                    }
+                }
+
+                let tmpUrl = dstUrl.appendingPathExtension("synctmp")
+                try? fm.removeItem(at: tmpUrl)
+                let sem = DispatchSemaphore(value: 0)
+                var dlErr: Error?
+                var dlStatus = 0
+                var dlOK = false
+                session.downloadTask(with: remoteURL) { tempLoc, resp, err in
+                    defer { sem.signal() }
+                    dlStatus = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    if let err { dlErr = err; return }
+                    guard dlStatus == 200, let tempLoc else { return }
+                    do {
+                        try fm.moveItem(at: tempLoc, to: tmpUrl)
+                        dlOK = true
+                    } catch {
+                        dlErr = error
+                    }
+                }.resume()
+                sem.wait()
+
+                if dlOK, let gotSz = self.fileSize(at: tmpUrl), gotSz == item.size {
+                    try? fm.removeItem(at: dstUrl)
+                    do {
+                        try fm.moveItem(at: tmpUrl, to: dstUrl)
+                        downloaded += 1
+                        doneBytes += item.size
+                    } catch {
+                        try? fm.removeItem(at: tmpUrl)
+                        failed += 1
+                        self.bootTrace("wifiSync: move failed \(item.path): \(error.localizedDescription)")
+                    }
+                } else {
+                    try? fm.removeItem(at: tmpUrl)
+                    failed += 1
+                    let detail = dlErr?.localizedDescription ?? "HTTP \(dlStatus) size mismatch"
+                    self.bootTrace("wifiSync: failed \(item.path): \(detail)")
+                    if failed >= 10 {
+                        self.bootTrace("wifiSync: aborting after 10 failures")
+                        break
+                    }
+                }
+            }
+
+            let summary = "Sync bitti: \(downloaded) indi, \(skipped) atlandı, \(failed) hata (toplam \(total))"
+            self.bootTrace("wifiSync: \(summary)")
+            DispatchQueue.main.async {
+                self.peText = "\n  \(summary)"
+            }
+        }
     }
 
     @objc private func bootGame() {

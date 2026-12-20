@@ -1353,6 +1353,16 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
         } else {
             fprintf(stderr, "[gta6rt_ios_launch] no shader manifest at %s\n", shader_manifest.c_str());
         }
+        const std::string spirv_dir = std::string(package_dir) + "/shaders/spirv";
+        const std::string spirv_index = spirv_dir + "/index.json";
+        struct stat ist{};
+        if (stat(spirv_index.c_str(), &ist) == 0 && ist.st_size > 0) {
+            ios_set_env("LEONIDA_SHADERS", spirv_dir.c_str());
+            fprintf(stderr, "[gta6rt_ios_launch] using shader index: %s (%llu bytes)\n",
+                    spirv_index.c_str(), static_cast<unsigned long long>(ist.st_size));
+        } else {
+            fprintf(stderr, "[gta6rt_ios_launch] no shader index at %s\n", spirv_index.c_str());
+        }
     }
     fprintf(stderr, "[gta6rt_ios_launch] env verified: title_mb=%s gpu=%s pool=%s metal_layer=%p\n",
             gta6rt_env_get("LEONIDA_TITLE_MEMORY_MB") ? gta6rt_env_get("LEONIDA_TITLE_MEMORY_MB") : "null",
