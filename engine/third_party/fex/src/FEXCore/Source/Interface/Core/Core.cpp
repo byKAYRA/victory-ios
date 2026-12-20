@@ -868,6 +868,11 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
   }
 
   auto Thread = Frame->Thread;
+  static std::atomic<int> s_comp_trace{0};
+  const int comp_idx = s_comp_trace.fetch_add(1);
+  if (comp_idx < 5) {
+    fprintf(stderr, "[fex-trace] CompileBlock #%d rip=0x%llx\n", comp_idx, (unsigned long long)GuestRIP);
+  }
   FEXCORE_PROFILE_SCOPED("CompileBlock");
   FEXCore::Utils::JITWriteGuard WriteGuard;
   FEXCORE_PROFILE_ACCUMULATION(Thread, AccumulatedJITTime);

@@ -210,8 +210,8 @@ while (!detached) {
         // delivered, kill the inferior — a visible death with logs intact.
         if (faultRepeats >= 8) {
             ulog(`Madeira JIT: fault at pc=0x${pcNum.toString(16)} undeliverable after ` +
-                `${faultRepeats} tries — killing inferior (visible death beats a parked thread)`);
-            send_command(`k`);
+                `${faultRepeats} tries — detaching for crash report`);
+            send_command(`D`);
             detached = true;
             continue;
         }

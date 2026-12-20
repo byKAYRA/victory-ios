@@ -985,7 +985,18 @@ gta6rt_status gta6rt_isa_call_guest(gta6rt_gva target, const gta6rt_guest_args* 
     ++ft->depth;
     const uint64_t host_fpcr = read_fpcr();
     set_fpcr(guest_fpcr(ft));
+    static std::atomic<int> s_call_trace{0};
+    const int call_idx = s_call_trace.fetch_add(1);
+    if (call_idx < 5) {
+        fprintf(stderr, "[fex-trace] call_guest #%d target=0x%llx rsp=0x%llx teb=0x%llx\n",
+                call_idx, (unsigned long long)target, (unsigned long long)s.gregs[X::REG_RSP],
+                (unsigned long long)s.gs_cached);
+    }
     g_ctx->HandleCallback(ft->thread, target);
+    if (call_idx < 5) {
+        fprintf(stderr, "[fex-trace] call_guest #%d returned rax=0x%llx\n",
+                call_idx, (unsigned long long)s.gregs[X::REG_RAX]);
+    }
     set_fpcr(host_fpcr);
     --ft->depth;
     if (out) {
