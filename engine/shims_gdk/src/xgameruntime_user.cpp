@@ -35,6 +35,8 @@
 #include <XAsyncProvider.h>
 #include <XTaskQueue.h>
 
+#include "com_thunk.h"
+
 namespace {
 
 // ---- Public GDK types (XUser.h, as the GDK reference documents them) ----
@@ -620,7 +622,10 @@ const void* const kGamertagVtable[] = {
 #undef FN
 
 UserObject* user_object() {
-    static UserObject o{kUserVtable, kGamertagVtable};
+    static UserObject o{
+        rt::gdk::thunk_com_vtable(kUserVtable, "IXUser"),
+        rt::gdk::thunk_com_vtable(kGamertagVtable, "IXUserGamertag"),
+    };
     return &o;
 }
 

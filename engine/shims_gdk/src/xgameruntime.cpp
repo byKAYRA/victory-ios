@@ -378,12 +378,25 @@ std::atomic<uint64_t> g_net_tokens{0};
 void notify(PortChangedCallback callback, void* context) {
     uint16_t port = 0;
     net_query_port(nullptr, &port);
-    callback(context, port);
+    uint64_t base = 0;
+    const uint64_t fn = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(callback));
+    if (rt::shims::mapped_image_base(fn, base)) {
+        gta6rt_isa_call_guest4(fn, reinterpret_cast<uintptr_t>(context), port, 0, 0);
+    } else {
+        callback(context, port);
+    }
 }
 void notify(HintChangedCallback callback, void* context) {
     ConnectivityHint hint{};
     net_connectivity_hint(nullptr, &hint);
-    callback(context, &hint);
+    uint64_t base = 0;
+    const uint64_t fn = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(callback));
+    if (rt::shims::mapped_image_base(fn, base)) {
+        gta6rt_isa_call_guest4(fn, reinterpret_cast<uintptr_t>(context),
+                               reinterpret_cast<uintptr_t>(&hint), 0, 0);
+    } else {
+        callback(context, &hint);
+    }
 }
 
 template <class Callback> struct InitialNotification {

@@ -273,6 +273,56 @@ void SubmitCallback::Unregister(_In_ XTaskQueueRegistrationToken token)
     }
 }
 
+namespace {
+XTaskQueueGuestCheckFn g_xtq_is_guest = nullptr;
+XTaskQueueCallGuest4Fn g_xtq_call_guest4 = nullptr;
+
+inline void InvokeTaskCallback(XTaskQueueCallback* cb, void* ctx, bool canceled) {
+    const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cb));
+    if (g_xtq_is_guest && g_xtq_call_guest4 && g_xtq_is_guest(addr)) {
+        g_xtq_call_guest4(addr, reinterpret_cast<uintptr_t>(ctx), canceled ? 1u : 0u, 0, 0);
+    } else {
+        cb(ctx, canceled);
+    }
+}
+
+inline void InvokeMonitorCallback(XTaskQueueMonitorCallback* cb, void* ctx, XTaskQueueHandle q, XTaskQueuePort p) {
+    const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cb));
+    if (g_xtq_is_guest && g_xtq_call_guest4 && g_xtq_is_guest(addr)) {
+        g_xtq_call_guest4(addr, reinterpret_cast<uintptr_t>(ctx), reinterpret_cast<uintptr_t>(q),
+                          static_cast<uint32_t>(p), 0);
+    } else {
+        cb(ctx, q, p);
+    }
+}
+
+inline void InvokeTerminatedCallback(XTaskQueueTerminatedCallback* cb, void* ctx) {
+    const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cb));
+    if (g_xtq_is_guest && g_xtq_call_guest4 && g_xtq_is_guest(addr)) {
+        g_xtq_call_guest4(addr, reinterpret_cast<uintptr_t>(ctx), 0, 0, 0);
+    } else {
+        cb(ctx);
+    }
+}
+}  // namespace
+
+extern "C" bool XTaskQueueTryInvokeGuest1(uint64_t target, uint64_t a1) {
+    if (g_xtq_is_guest && g_xtq_call_guest4 && g_xtq_is_guest(target)) {
+        g_xtq_call_guest4(target, a1, 0, 0, 0);
+        return true;
+    }
+    return false;
+}
+
+STDAPI_(void) XTaskQueueSetGuestInvoker(
+    _In_opt_ XTaskQueueGuestCheckFn isGuest,
+    _In_opt_ XTaskQueueCallGuest4Fn call4
+    ) noexcept
+{
+    g_xtq_is_guest = isGuest;
+    g_xtq_call_guest4 = call4;
+}
+
 void SubmitCallback::Invoke(_In_ XTaskQueuePort port)
 {
     uint32_t indexAndRef = ++m_indexAndRef;
@@ -282,7 +332,8 @@ void SubmitCallback::Invoke(_In_ XTaskQueuePort port)
     {
         if (m_buffers[bufferIdx][idx].Callback != nullptr)
         {
-            m_buffers[bufferIdx][idx].Callback(
+            InvokeMonitorCallback(
+                m_buffers[bufferIdx][idx].Callback,
                 m_buffers[bufferIdx][idx].Context,
                 m_queue,
                 port);
@@ -856,7 +907,7 @@ bool TaskQueuePortImpl::DrainOneItem(
             {
                 status.MayRunLong();
             }
-            entry.callback(entry.callbackContext, IsCallCanceled(entry));
+            InvokeTaskCallback(entry.callback, entry.callbackContext, IsCallCanceled(entry));
         }
 
         m_processingCallback--;
@@ -1908,7 +1959,7 @@ void TaskQueuePortImpl::SignalTerminations()
         auto context = entry->portContext;
         context->AddRef();
         
-        entry->callback(entry->callbackContext);
+        InvokeTerminatedCallback(entry->callback, entry->callbackContext);
                 
         {
             std::lock_guard<std::mutex> lock(m_terminationLock);
@@ -2160,7 +2211,7 @@ bool TaskQueuePortImpl::DispatchWaitEntry(const QueueEntry& entry, OS::ThreadPoo
     const bool canceled = IsCallCanceled(entry);
     {
         WaitCallbackFrame frame(reg.get());
-        entry.callback(entry.callbackContext, canceled);
+        InvokeTaskCallback(entry.callback, entry.callbackContext, canceled);
     }
 
     {
@@ -2585,7 +2636,7 @@ void TaskQueueImpl::OnTerminationCallback(_In_ void* context)
         case TerminationLevel::Completion:
             if (entry->callback != nullptr)
             {
-                entry->callback(entry->context);
+                InvokeTerminatedCallback(entry->callback, entry->context);
             }
 
             {

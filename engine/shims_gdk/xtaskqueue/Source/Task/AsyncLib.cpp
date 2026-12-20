@@ -603,7 +603,11 @@ static void CALLBACK CompletionCallback(
     XAsyncBlock* asyncBlock = state->userAsyncBlock;
     if (state->providerAsyncBlock.callback != nullptr)
     {
-        state->providerAsyncBlock.callback(asyncBlock);
+        const uint64_t cb_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state->providerAsyncBlock.callback));
+        if (!XTaskQueueTryInvokeGuest1(cb_addr, reinterpret_cast<uintptr_t>(asyncBlock)))
+        {
+            state->providerAsyncBlock.callback(asyncBlock);
+        }
     }
 
     SignalWait(state);

@@ -39,9 +39,16 @@ namespace {
 std::atomic<bool> g_hidden{false};
 std::atomic<uint64_t> g_primary{0};
 uint64_t GTA6RT_GUEST_ABI ios_register_class_ex_a(const void*) { return 1; }
-uint64_t GTA6RT_GUEST_ABI ios_create_window_ex_a(uint32_t, const char*, const char*, uint32_t, int32_t, int32_t, int32_t, int32_t, uint64_t, uint64_t, uint64_t, uint64_t) {
-    uint64_t h = 0x1000;
-    g_primary.store(h);
+uint64_t GTA6RT_GUEST_ABI ios_create_window_ex_a(uint32_t, const char*, const char*, uint32_t, int32_t, int32_t, int32_t width, int32_t height, uint64_t, uint64_t, uint64_t, uint64_t) {
+    uint64_t h = g_primary.load();
+    if (!h) {
+        auto* win = gta6rt_mac_window_create("VictoryiOS",
+                                             width > 0 ? static_cast<uint32_t>(width) : 1280u,
+                                             height > 0 ? static_cast<uint32_t>(height) : 720u,
+                                             1);
+        h = reinterpret_cast<uint64_t>(win);
+        g_primary.store(h);
+    }
     return h;
 }
 int32_t GTA6RT_GUEST_ABI ios_show_window(uint64_t, int32_t) { return 1; }

@@ -18,6 +18,7 @@
 // last kHistoryDepth readings for GetNextReading/GetPreviousReading. Callbacks that run guest code run on a thread of
 // the shim that may enter the guest, or on the title's thread through IGameInputDispatcher::Dispatch.
 #include <windows.h>
+#include <gta6rt/com_thunk.h>
 
 #include <algorithm>
 #include <array>
@@ -500,10 +501,131 @@ private:
     GameInputString display_name_{};
 };
 
+static void gi_set_ffb_gain_thunk(gta6rt_guest_frame* f, void* user) {
+    float gain = 0.0f;
+    const uint32_t bits = static_cast<uint32_t>(f->xmm2);
+    std::memcpy(&gain, &bits, sizeof(gain));
+    using Fn = void (*)(void*, uint32_t, float);
+    reinterpret_cast<Fn>(user)(reinterpret_cast<void*>(static_cast<uintptr_t>(f->rcx)),
+                               static_cast<uint32_t>(f->rdx), gain);
+}
+
+static void gi_register_reading_cb_thunk(gta6rt_guest_frame* f, void* user) {
+    float threshold = 0.0f;
+    const uint32_t bits = static_cast<uint32_t>(f->xmm3);
+    std::memcpy(&threshold, &bits, sizeof(threshold));
+    void* context = reinterpret_cast<void*>(static_cast<uintptr_t>(rt::com_thunk::read_stack_arg(f, 5)));
+    auto fn_cb = reinterpret_cast<GameInputReadingCallback>(
+        static_cast<uintptr_t>(rt::com_thunk::read_stack_arg(f, 6)));
+    auto* token = reinterpret_cast<GameInputCallbackToken*>(
+        static_cast<uintptr_t>(rt::com_thunk::read_stack_arg(f, 7)));
+    using Fn = HRESULT (*)(void*, IGameInputDevice*, uint32_t, float, void*,
+                           GameInputReadingCallback, GameInputCallbackToken*);
+    f->rax = static_cast<uint64_t>(static_cast<uint32_t>(
+        reinterpret_cast<Fn>(user)(reinterpret_cast<void*>(static_cast<uintptr_t>(f->rcx)),
+                                   reinterpret_cast<IGameInputDevice*>(static_cast<uintptr_t>(f->rdx)),
+                                   static_cast<uint32_t>(f->r8), threshold, context, fn_cb, token)));
+}
+
+static void patch_gi_device(void* obj) {
+#if !defined(__x86_64__)
+    if (!obj) return;
+    auto** slot = reinterpret_cast<const void* const**>(obj);
+    static std::mutex mu;
+    static const void* const* cached = nullptr;
+    std::lock_guard<std::mutex> lock(mu);
+    if (!cached) {
+        const void* const* raw = *slot;
+        const void* const* wrapped = rt::com_thunk::wrap_vtable(raw, 22, "IGameInputDevice");
+        auto* patched = new const void*[22];
+        std::memcpy(patched, wrapped, 22 * sizeof(void*));
+        patched[8] = rt::com_thunk::make_typed_thunk(&gi_set_ffb_gain_thunk, const_cast<void*>(raw[8]),
+                                                     "IGameInputDevice::SetForceFeedbackMotorGain");
+        cached = patched;
+    }
+    *slot = cached;
+#else
+    (void)obj;
+#endif
+}
+
+static void patch_gi_input(void* obj) {
+#if !defined(__x86_64__)
+    if (!obj) return;
+    auto** slot = reinterpret_cast<const void* const**>(obj);
+    static std::mutex mu;
+    static const void* const* cached = nullptr;
+    std::lock_guard<std::mutex> lock(mu);
+    if (!cached) {
+        const void* const* raw = *slot;
+        const void* const* wrapped = rt::com_thunk::wrap_vtable(raw, 22, "IGameInput");
+        auto* patched = new const void*[22];
+        std::memcpy(patched, wrapped, 22 * sizeof(void*));
+        patched[8] = rt::com_thunk::make_typed_thunk(&gi_register_reading_cb_thunk, const_cast<void*>(raw[8]),
+                                                     "IGameInput::RegisterReadingCallback");
+        cached = patched;
+    }
+    *slot = cached;
+#else
+    (void)obj;
+#endif
+}
+
+static void invoke_gi_device_cb(GameInputDeviceCallback fn, GameInputCallbackToken token, void* context,
+                                IGameInputDevice* device, uint64_t timestamp, uint32_t current, uint32_t previous) {
+    uint64_t base = 0;
+    const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fn));
+    if (rt::shims::mapped_image_base(addr, base)) {
+        gta6rt_guest_args a{};
+        a.args[0] = token;
+        a.args[1] = reinterpret_cast<uintptr_t>(context);
+        a.args[2] = reinterpret_cast<uintptr_t>(device);
+        a.args[3] = timestamp;
+        a.args[4] = current;
+        a.args[5] = previous;
+        a.count = 6;
+        gta6rt_guest_ret r{};
+        gta6rt_isa_call_guest(addr, &a, &r);
+    } else {
+        fn(token, context, device, timestamp, current, previous);
+    }
+}
+
+static void invoke_gi_reading_cb(GameInputReadingCallback fn, GameInputCallbackToken token, void* context,
+                                 IGameInputReading* reading, bool has_overrun) {
+    uint64_t base = 0;
+    const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fn));
+    if (rt::shims::mapped_image_base(addr, base)) {
+        gta6rt_isa_call_guest4(addr, token, reinterpret_cast<uintptr_t>(context),
+                               reinterpret_cast<uintptr_t>(reading), has_overrun ? 1u : 0u);
+    } else {
+        fn(token, context, reading, has_overrun);
+    }
+}
+
+static void invoke_gi_guide_cb(GameInputGuideButtonCallback fn, GameInputCallbackToken token, void* context,
+                               IGameInputDevice* device, uint64_t timestamp, bool pressed) {
+    uint64_t base = 0;
+    const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fn));
+    if (rt::shims::mapped_image_base(addr, base)) {
+        gta6rt_guest_args a{};
+        a.args[0] = token;
+        a.args[1] = reinterpret_cast<uintptr_t>(context);
+        a.args[2] = reinterpret_cast<uintptr_t>(device);
+        a.args[3] = timestamp;
+        a.args[4] = pressed ? 1u : 0u;
+        a.count = 5;
+        gta6rt_guest_ret r{};
+        gta6rt_isa_call_guest(addr, &a, &r);
+    } else {
+        fn(token, context, device, timestamp, pressed);
+    }
+}
+
 void Reading::GetDevice(IGameInputDevice** device) {
     GI_CALLED("IGameInputReading::GetDevice");
     if (!device) return;
-    device_->AddRef();
+    device_->Device::AddRef();
     *device = device_;
 }
 
@@ -618,7 +740,7 @@ struct Hub final : mac::Sink {
                 c.overrun = true;
                 continue;
             }
-            r->AddRef();
+            r->Reading::AddRef();
             post({c.token, CbType::Reading, &d, r->timestamp(), 0, 0, r, c.overrun});
             c.overrun = false;
         }
@@ -633,10 +755,11 @@ struct Hub final : mac::Sink {
         d.last = state;
         d.last_guide = guide;
         auto* r = new Reading(&d, state, guide, ++d.seq, ++order, now);
+        rt::com_thunk::patch_object_vtable(r, 25, "IGameInputReading");
         d.history.push_back(r);
         while (d.history.size() > kHistoryDepth) {
             d.evicted_order = d.history.front()->order();
-            d.history.front()->Release();
+            d.history.front()->Reading::Release();
             d.history.pop_front();
         }
         announce_reading(d, r, previous);
@@ -652,7 +775,7 @@ struct Hub final : mac::Sink {
         if (status != GameInputDeviceNoStatus) {
             if (d.history.empty()) push_reading(d, d.last, d.last_guide, now);
         } else {
-            for (Reading* r : d.history) r->Release();
+            for (Reading* r : d.history) r->Reading::Release();
             d.history.clear();
             d.evicted_order = order;
             d.last = {};
@@ -696,6 +819,7 @@ struct Hub final : mac::Sink {
                 key = desc.key + "+" + std::to_string(n);
             }
             d = new Device(desc.kind == mac::PadKind::Keyboard ? Source::Keyboard : Source::Controller, key, desc);
+            patch_gi_device(d);
             devices.push_back(d);
             d->handle = devices.size();
         }
@@ -860,21 +984,22 @@ void Hub::deliver() {
         if (found && c.fn) {
             switch (e.type) {
                 case CbType::Device:
-                    reinterpret_cast<GameInputDeviceCallback>(c.fn)(c.token, c.context, e.device, e.timestamp, e.current,
-                                                                    e.previous);
+                    invoke_gi_device_cb(reinterpret_cast<GameInputDeviceCallback>(c.fn), c.token, c.context, e.device,
+                                        e.timestamp, e.current, e.previous);
                     break;
                 case CbType::Reading:
-                    reinterpret_cast<GameInputReadingCallback>(c.fn)(c.token, c.context, e.reading, e.pressed);
+                    invoke_gi_reading_cb(reinterpret_cast<GameInputReadingCallback>(c.fn), c.token, c.context,
+                                         e.reading, e.pressed);
                     break;
                 case CbType::Guide:
-                    reinterpret_cast<GameInputGuideButtonCallback>(c.fn)(c.token, c.context, e.device, e.timestamp,
-                                                                         e.pressed);
+                    invoke_gi_guide_cb(reinterpret_cast<GameInputGuideButtonCallback>(c.fn), c.token, c.context,
+                                       e.device, e.timestamp, e.pressed);
                     break;
                 case CbType::KeyboardLayout:
                     break;
             }
         }
-        if (e.reading) e.reading->Release();
+        if (e.reading) e.reading->Reading::Release();
     }
     delivering_thread = 0;
 }
@@ -1013,7 +1138,7 @@ HRESULT find_reading(IGameInputReading* ref, uint32_t kind, IGameInputDevice* de
             if (!forward && c->order() < r && (!best || c->order() > best->order())) best = c;
         }
     if (!best) return GAMEINPUT_E_READING_NOT_FOUND;
-    best->AddRef();
+    best->Reading::AddRef();
     *out = best;
     return S_OK;
 }
@@ -1063,7 +1188,7 @@ public:
         }
         if (!best) return GAMEINPUT_E_READING_NOT_FOUND;
         h.log_poll_form(device, dev);
-        best->AddRef();
+        best->Reading::AddRef();
         *out = best;
         return S_OK;
     }
@@ -1131,7 +1256,7 @@ public:
         // Blocking enumeration: the devices are reported before this returns, on the caller's thread.
         if (enumeration == GameInputBlockingEnumeration)
             for (const auto& [d, status] : report)
-                reinterpret_cast<GameInputDeviceCallback>(fn)(c.token, context, d, now_us(), status, GameInputDeviceNoStatus);
+                invoke_gi_device_cb(fn, c.token, context, d, now_us(), status, GameInputDeviceNoStatus);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE RegisterGuideButtonCallback(IGameInputDevice* device, void* context,
@@ -1173,7 +1298,9 @@ public:
     HRESULT STDMETHODCALLTYPE CreateDispatcher(IGameInputDispatcher** out) override {
         GI_CALLED("CreateDispatcher");
         if (!out) return E_POINTER;
-        *out = new Dispatcher;
+        auto* disp = new Dispatcher;
+        rt::com_thunk::patch_object_vtable(disp, 5, "IGameInputDispatcher");
+        *out = disp;
         return S_OK;
     }
     // One aggregate device per kind; only the gamepad kind is served (the keyboard pad is a gamepad).
@@ -1188,7 +1315,7 @@ public:
             not_served<15>("CreateAggregateDevice for a kind other than gamepad");
             return E_NOTIMPL;
         }
-        hub().aggregate->AddRef();
+        hub().aggregate->Device::AddRef();
         *out = hub().aggregate;
         return S_OK;
     }
@@ -1204,7 +1331,7 @@ public:
         for (Device* d : h.devices)
             if (!found && matches(d)) found = d;
         if (!found) return GAMEINPUT_E_DEVICE_NOT_FOUND;
-        found->AddRef();
+        found->Device::AddRef();
         *out = found;
         return S_OK;
     }
@@ -1291,6 +1418,7 @@ MacInput* served() {
             if (keyboard == "on" || keyboard == "1") h.keyboard_mode = Hub::KeyboardMode::On;
             else if (keyboard == "off" || keyboard == "0") h.keyboard_mode = Hub::KeyboardMode::Off;
             h.aggregate = new Device(Source::Aggregate, agg.key, agg);
+            patch_gi_device(h.aggregate);
             h.aggregate->status = kConnectedStatus;
             if (use_script) {
                 h.script = script::parse(script_text);
@@ -1298,6 +1426,7 @@ MacInput* served() {
                 d.key = "script";
                 d.name = kScriptPadName;
                 auto* pad = new Device(Source::Script, d.key, d);
+                patch_gi_device(pad);
                 h.devices.push_back(pad);
                 pad->handle = h.devices.size();
                 pad->hw_present = true;
@@ -1326,7 +1455,9 @@ MacInput* served() {
                      mode == Mode::Gc ? "gc" : mode == Mode::Test ? "test" : mode == Mode::Script ? "script" : "auto",
                      h.keyboard_mode == Hub::KeyboardMode::On ? "on" : h.keyboard_mode == Hub::KeyboardMode::Off ? "off" : "auto",
                      h.rumble_enabled ? "on" : "off");
-        return new MacInput;
+        auto* created = new MacInput;
+        patch_gi_input(created);
+        return created;
     }();
     return input;
 }
@@ -1334,10 +1465,14 @@ MacInput* served() {
 HRESULT WINAPI GameInputCreate(void** out) {
     if (!out) return E_POINTER;
     if (MacInput* input = served()) {
-        input->AddRef();
+        input->MacInput::AddRef();
         *out = static_cast<IGameInput*>(input);
         return S_OK;
     }
+    static std::once_flag stub_vt_once;
+    std::call_once(stub_vt_once, [] {
+        g_gameinput.vtable = rt::com_thunk::wrap_vtable(kVtable.data(), kVtable.size(), "GameInputStub");
+    });
     g_refs.fetch_add(1);
     *out = &g_gameinput;
     static std::atomic<bool> warned{false};

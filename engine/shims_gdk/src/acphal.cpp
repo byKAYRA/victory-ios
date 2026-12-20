@@ -16,6 +16,8 @@
 
 #include <windows.h>
 
+#include <gta6rt/com_thunk.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -999,7 +1001,9 @@ HRESULT __stdcall AcpHalCreate(void** ppAcpHal) {
     if (!ppAcpHal) return E_POINTER;
     *ppAcpHal = nullptr;
     try {
-        *ppAcpHal = new AcpHalImpl();
+        auto* impl = new AcpHalImpl();
+        rt::com_thunk::patch_object_vtable(impl, 6, "IAcpHal");
+        *ppAcpHal = impl;
     } catch (const std::bad_alloc&) {
         return E_OUTOFMEMORY;
     }

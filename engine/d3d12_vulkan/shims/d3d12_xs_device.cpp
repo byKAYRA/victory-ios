@@ -26,6 +26,7 @@
 #include "../src/title_va_alias.h"
 #include "d3d12_xs_device.h"
 #include "xmem.h"
+#include <gta6rt/com_thunk.h>
 #include <gta6rt/isa.h>
 #ifdef __APPLE__
 #include <dlfcn.h>  // dladdr: the slot census tells this layer's objects from the title's
@@ -852,6 +853,10 @@ void** get_dxgi_vtable() {
         reinterpret_cast<void*>(&dxgi_set_maximum_frame_latency),  // 12 IDXGIDevice1
         reinterpret_cast<void*>(&dxgi_get_maximum_frame_latency),
     };
+    static std::once_flag thunk_once;
+    std::call_once(thunk_once, [] {
+        rt::com_thunk::wrap_vtable_inplace(table, kDxgiDeviceSlots, "IDXGIDevice1");
+    });
     return table;
 }
 
@@ -981,6 +986,7 @@ void** get_heap_vtable() {
     static void** vtable = [] {
         static void* storage[kHeapSlots];
         fill_heap_vtable(storage, std::make_index_sequence<kHeapSlots>{});
+        rt::com_thunk::wrap_vtable_inplace(storage, kHeapSlots, "ID3D12DescriptorHeap");
         return storage;
     }();
     return vtable;
@@ -1095,6 +1101,10 @@ static_assert(kQueueSlots * sizeof(void*) <= 4096 && kFenceSlots * sizeof(void*)
 constexpr unsigned kQueueExecuteCommandLists = 10;   // (UINT, ID3D12CommandList* const*)
 constexpr unsigned kQueueSignal = 14, kQueueWait = 15;  // (ID3D12Fence*, UINT64)
 constexpr unsigned kQueueGetTimestampFrequency = 16, kQueueGetDesc = 18;  // the PC slots
+inline const void* caller_ret_addr(const void* fallback) {
+    const std::uint64_t g = rt::com_thunk::current_guest_return_addr();
+    return g ? reinterpret_cast<const void*>(static_cast<std::uintptr_t>(g)) : fallback;
+}
 bool is_console_caller(const void* address);  // defined with the device proxy
 void note_4k_placement(const D3D12_RESOURCE_DESC& desc, std::uint64_t va, const void* frame);
 constexpr unsigned kQueueExecuteCommandListsX = 35;  // console ExecuteCommandLists(count, lists) variant
@@ -2485,7 +2495,7 @@ std::uint64_t WINAPI child_slot(ChildProxy* self, std::uint64_t a1, std::uint64_
             // GetDesc it wrote a whole description over the title's 8 bytes and what follows them. The title's call
             // therefore goes to the frequency getter, the only reading that cannot overrun its argument; a host
             // caller (set_console_caller, as device slots 61 and 74) keeps the PC GetDesc.
-            if (is_console_caller(_ReturnAddress())) {
+            if (is_console_caller(caller_ret_addr(_ReturnAddress()))) {
                 using Fn = HRESULT(WINAPI*)(void*, UINT64*);
                 return hr_to_u64(reinterpret_cast<Fn>(self->real_vtable[kQueueGetTimestampFrequency])(
                     self->real, reinterpret_cast<UINT64*>(a1)));
@@ -2542,6 +2552,7 @@ void** get_child_vtable() {
             if (VirtualAlloc(base, page, MEM_COMMIT, PAGE_READWRITE)) {
                 auto* table = reinterpret_cast<void**>(static_cast<char*>(base) + page - bytes);
                 fill_child_vtable<K>(table, std::make_index_sequence<S::kSlots>{});
+                rt::com_thunk::wrap_vtable_inplace(table, S::kSlots, child_kind_name<K>());
                 DWORD old = 0;
                 if (!VirtualProtect(base, page, PAGE_READONLY, &old))  // the table works, but stays writable
                     std::fprintf(stderr, "[rt] d3d12_xs: %s proxy table stays writable (VirtualProtect error %lu)\n",
@@ -2560,6 +2571,7 @@ void** get_child_vtable() {
         std::fprintf(stderr, "[rt] d3d12_xs: %s proxy table without a guard region\n", child_kind_name<K>());
         static void* storage[S::kSlots];
         fill_child_vtable<K>(storage, std::make_index_sequence<S::kSlots>{});
+        rt::com_thunk::wrap_vtable_inplace(storage, S::kSlots, child_kind_name<K>());
         return storage;
     }();
     return vtable;
@@ -3827,7 +3839,7 @@ void WINAPI list_om_set_depth_bounds(ListProxy* self, FLOAT min_depth, FLOAT max
                             "(GTA6RT_XS_SLOT_70 is for the newer layout)",
                             lo, hi, 0, 0);
     slot_census(self, kConsoleListDepthBounds, lo, hi, 0, 0, 0, layout,
-                reinterpret_cast<std::uint64_t>(_ReturnAddress()), prev, true);
+                reinterpret_cast<std::uint64_t>(caller_ret_addr(_ReturnAddress())), prev, true);
     self->depth_bounds_min = min_depth;
     self->depth_bounds_max = max_depth;
     self->depth_bounds_narrow = !(min_depth <= 0.0f && max_depth >= 1.0f);
@@ -4224,7 +4236,8 @@ std::uint64_t WINAPI list_slot(ListProxy* self, std::uint64_t a1, std::uint64_t 
                         note_bundle_value_op(op);
                 }
             }
-            slot_census(self, Slot, a1, a2, a3, a4, a5, layout, reinterpret_cast<std::uint64_t>(_ReturnAddress()), prev);
+            slot_census(self, Slot, a1, a2, a3, a4, a5, layout,
+                        reinterpret_cast<std::uint64_t>(caller_ret_addr(_ReturnAddress())), prev);
             if constexpr (Slot == kConsoleListCopyMemory || Slot == kConsoleListCopyResourceX ||
                           Slot == kConsoleListDispatchShaped || Slot == kConsoleListSyncTop ||
                           Slot == kConsoleListSyncBottom || Slot == kConsoleListSampleMask ||
@@ -4463,10 +4476,49 @@ void fill_list_vtable(void** vtable, std::index_sequence<I...>) {
         vtable[kConsoleListDepthBounds] = reinterpret_cast<void*>(&list_om_set_depth_bounds);
 }
 
+#if !defined(__x86_64__)
+void list_clear_dsv_thunk(gta6rt_guest_frame* f, void*) {
+    rt::com_thunk::detail::ScopedGuestReturn guard(f);
+    float depth = 0.0f;
+    const std::uint32_t bits = static_cast<std::uint32_t>(f->xmm3);
+    std::memcpy(&depth, &bits, sizeof(depth));
+    list_clear_depth_stencil_view(
+        reinterpret_cast<ListProxy*>(static_cast<std::uintptr_t>(f->rcx)),
+        D3D12_CPU_DESCRIPTOR_HANDLE{static_cast<SIZE_T>(f->rdx)},
+        static_cast<D3D12_CLEAR_FLAGS>(static_cast<std::uint32_t>(f->r8)),
+        depth,
+        static_cast<UINT8>(rt::com_thunk::read_stack_arg(f, 5)),
+        static_cast<UINT>(rt::com_thunk::read_stack_arg(f, 6)),
+        reinterpret_cast<const D3D12_RECT*>(static_cast<std::uintptr_t>(rt::com_thunk::read_stack_arg(f, 7))));
+}
+
+void list_om_depth_bounds_thunk(gta6rt_guest_frame* f, void*) {
+    rt::com_thunk::detail::ScopedGuestReturn guard(f);
+    float min_depth = 0.0f, max_depth = 1.0f;
+    const std::uint32_t lo = static_cast<std::uint32_t>(f->xmm1);
+    const std::uint32_t hi = static_cast<std::uint32_t>(f->xmm2);
+    std::memcpy(&min_depth, &lo, sizeof(min_depth));
+    std::memcpy(&max_depth, &hi, sizeof(max_depth));
+    list_om_set_depth_bounds(
+        reinterpret_cast<ListProxy*>(static_cast<std::uintptr_t>(f->rcx)),
+        min_depth, max_depth);
+}
+#endif
+
 void** get_list_vtable() {
     static void** vtable = [] {
         static void* storage[kListSlots];
         fill_list_vtable(storage, std::make_index_sequence<kListSlots>{});
+        rt::com_thunk::wrap_vtable_inplace(storage, kListSlots, "ID3D12GraphicsCommandList");
+#if !defined(__x86_64__)
+        storage[kConsoleClearDepthStencilView] =
+            const_cast<void*>(rt::com_thunk::make_typed_thunk(&list_clear_dsv_thunk, nullptr,
+                                                              "List::ClearDepthStencilView"));
+        if (slot_switches().depth_bounds)
+            storage[kConsoleListDepthBounds] =
+                const_cast<void*>(rt::com_thunk::make_typed_thunk(&list_om_depth_bounds_thunk, nullptr,
+                                                                  "List::OMSetDepthBoundsX"));
+#endif
         return storage;
     }();
     return vtable;
@@ -6986,7 +7038,7 @@ std::uint64_t WINAPI proxy_slot(DeviceProxy* self, std::uint64_t a1, std::uint64
         return hr_to_u64(proxy_create_command_list(self, a1, a2, a3, a4, reinterpret_cast<const IID*>(a5),
                                                    reinterpret_cast<void**>(a6)));
     } else if constexpr (Slot == 13) {
-        const bool console = is_console_caller(_ReturnAddress());
+        const bool console = is_console_caller(caller_ret_addr(_ReturnAddress()));
         struct RestoreFeatureQuery {
             bool previous;
             ~RestoreFeatureQuery() { g_console_feature_query = previous; }
@@ -7015,7 +7067,7 @@ std::uint64_t WINAPI proxy_slot(DeviceProxy* self, std::uint64_t a1, std::uint64
         std::uint64_t routed = 0;
         if (route_xbox_device_slot(self, Slot, a1, a2, a3, a4, a5, routed)) return routed;  // an override moved a route here
         note_slot(Slot);
-        if (is_console_caller(_ReturnAddress())) return proxy_slot74(a1, a2, a3);
+        if (is_console_caller(caller_ret_addr(_ReturnAddress()))) return proxy_slot74(a1, a2, a3);
         // A host caller: the PC slot 74 (ID3D12Device9::ShaderCacheControl), forwarded like any other PC method, as
         // slot 61 does. With no classifier installed every caller is a host one.
         if (Slot >= self->slot_count) return hr_to_u64(refuse_beyond_device(Slot, self->slot_count));
@@ -7136,7 +7188,7 @@ std::uint64_t WINAPI proxy_slot(DeviceProxy* self, std::uint64_t a1, std::uint64
             self, reinterpret_cast<const D3D12_COMMAND_SIGNATURE_DESC*>(a1), a2, reinterpret_cast<const IID*>(a3),
             reinterpret_cast<void**>(a4)));
     } else if constexpr (Slot == 61) {
-        if (is_console_caller(_ReturnAddress())) {
+        if (is_console_caller(caller_ret_addr(_ReturnAddress()))) {
             proxy_create_sampler_x(self, reinterpret_cast<const D3D12_SAMPLER_DESC*>(a1), a2);
             return 0;
         }
@@ -7442,6 +7494,7 @@ void** get_vtable() {
         fill_vtable(storage, std::make_index_sequence<kMaxSlots>{});
         storage[25] = reinterpret_cast<void*>(&proxy_get_resource_allocation_info);
         storage[56] = reinterpret_cast<void*>(&proxy_get_resource_allocation_info1);
+        rt::com_thunk::wrap_vtable_inplace(storage, kMaxSlots, "ID3D12Device");
         return storage;
     }();
     return vtable;

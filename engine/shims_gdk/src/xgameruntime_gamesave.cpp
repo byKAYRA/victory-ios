@@ -52,7 +52,9 @@
 #include <XAsyncProvider.h>
 #include <XTaskQueue.h>
 
+#include "com_thunk.h"
 #include "gdk_env.h"
+#include "shims.h"
 
 namespace {
 
@@ -383,7 +385,16 @@ void enumerate_containers(const fs::path& user_dir, std::string_view prefix, voi
     for (const ContainerRecord& c : all) {
         const XGameSaveContainerInfo info{c.name.c_str(), c.display_name.c_str(), c.blob_count, c.total_size,
                                           c.modified, false};
-        if (!cb(&info, context)) break;
+        uint64_t go = 1;
+        uint64_t base = 0;
+        const uint64_t fn = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cb));
+        if (rt::shims::mapped_image_base(fn, base)) {
+            go = gta6rt_isa_call_guest4(fn, reinterpret_cast<uintptr_t>(&info),
+                                        reinterpret_cast<uintptr_t>(context), 0, 0) & 0xFFu;
+        } else {
+            go = cb(&info, context) ? 1 : 0;
+        }
+        if (!go) break;
     }
 }
 
@@ -893,7 +904,14 @@ HRESULT STDMETHODCALLTYPE save_container_info(void*, XGameSaveProviderHandle p, 
              static_cast<unsigned long long>(c.total_size));
     const XGameSaveContainerInfo info{c.name.c_str(), c.display_name.c_str(), c.blob_count, c.total_size, c.modified,
                                       false};
-    cb(&info, context);
+    uint64_t base = 0;
+    const uint64_t fn = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cb));
+    if (rt::shims::mapped_image_base(fn, base)) {
+        gta6rt_isa_call_guest4(fn, reinterpret_cast<uintptr_t>(&info),
+                               reinterpret_cast<uintptr_t>(context), 0, 0);
+    } else {
+        cb(&info, context);
+    }
     return S_OK;
 }
 
@@ -959,7 +977,16 @@ HRESULT enumerate_blobs(XGameSaveContainerHandle c, std::string_view prefix, voi
         if (b.name.compare(0, prefix.size(), prefix) != 0) continue;
         log_call("  blob \"%s\" %llu bytes", b.name.c_str(), static_cast<unsigned long long>(b.size));
         const XGameSaveBlobInfo info{b.name.c_str(), static_cast<uint32_t>(b.size)};
-        if (!cb(&info, context)) break;
+        uint64_t go = 1;
+        uint64_t base = 0;
+        const uint64_t fn = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cb));
+        if (rt::shims::mapped_image_base(fn, base)) {
+            go = gta6rt_isa_call_guest4(fn, reinterpret_cast<uintptr_t>(&info),
+                                        reinterpret_cast<uintptr_t>(context), 0, 0) & 0xFFu;
+        } else {
+            go = cb(&info, context) ? 1 : 0;
+        }
+        if (!go) break;
     }
     return S_OK;
 }
@@ -1220,7 +1247,7 @@ static_assert(std::size(kSaveVtable) == 33, "IUnknown + IXGameSaveImpl's 27 meth
 #undef FN
 
 SaveObject* save_object() {
-    static SaveObject o{kSaveVtable};
+    static SaveObject o{rt::gdk::thunk_com_vtable(kSaveVtable, "IXGameSave")};
     return &o;
 }
 

@@ -280,6 +280,13 @@ STDAPI_(void) XTaskQueueUnregisterWaiter(
     _In_ XTaskQueueRegistrationToken token
     ) noexcept;
 
+using XTaskQueueGuestCheckFn = bool (*)(uint64_t addr);
+using XTaskQueueCallGuest4Fn = uint64_t (*)(uint64_t target, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4);
+STDAPI_(void) XTaskQueueSetGuestInvoker(
+    _In_opt_ XTaskQueueGuestCheckFn isGuest,
+    _In_opt_ XTaskQueueCallGuest4Fn call4
+    ) noexcept;
+
 /// <summary>
 /// Registers a callback that will be invoked whenever a callback
 /// is submitted to this queue.

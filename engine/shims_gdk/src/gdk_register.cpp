@@ -1,7 +1,9 @@
 #include <windows.h>
 
 #include <gta6rt/abi.h>
+#include <gta6rt/isa.h>
 #include <gta6rt/shims.h>
+#include <XTaskQueue.h>
 
 #include <cstdlib>
 #include <map>
@@ -57,6 +59,14 @@ gta6rt_status register_all() {
     static std::once_flag once;
     static gta6rt_status result = GTA6RT_OK;
     std::call_once(once, [] {
+        XTaskQueueSetGuestInvoker(
+            [](uint64_t addr) -> bool {
+                uint64_t base = 0;
+                return ::rt::shims::mapped_image_base(addr, base);
+            },
+            [](uint64_t target, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) -> uint64_t {
+                return gta6rt_isa_call_guest4(target, a1, a2, a3, a4);
+            });
         register_com_classes();
         struct Dll {
             std::vector<std::string> names;

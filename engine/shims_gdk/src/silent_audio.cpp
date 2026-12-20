@@ -3,6 +3,7 @@
 //
 // No function-local statics or thread_local here: like com_shim.cpp, this runs on threads the title made.
 #include "silent_audio.h"
+#include <gta6rt/com_thunk.h>
 
 #include "gdk_env.h"
 #include "gdk_platform.h"
@@ -706,10 +707,12 @@ private:
 template <class Iface>
 class Service : public Unknown<Iface> {
 public:
-    explicit Service(AudioClient* client) : client_(client) { client_->AddRef(); }
+    explicit Service(AudioClient* client) : client_(client) {
+        rt::com_thunk::host_call_com<1, ULONG>(client_);
+    }
 
 protected:
-    ~Service() override { client_->Release(); }
+    ~Service() override { rt::com_thunk::host_call_com<2, ULONG>(client_); }
     AudioClient* client_;
 };
 
@@ -823,6 +826,12 @@ HRESULT AudioClient::GetService(REFIID riid, void** ppv) {
     if (!made) return E_OUTOFMEMORY;
     const HRESULT hr = made->QueryInterface(riid, ppv);
     made->Release();
+    if (SUCCEEDED(hr) && *ppv) {
+        if (IsEqualIID(riid, __uuidof(IAudioRenderClient))) rt::com_thunk::patch_object_vtable(*ppv, 5, "IAudioRenderClient");
+        else if (IsEqualIID(riid, __uuidof(IAudioClock))) rt::com_thunk::patch_object_vtable(*ppv, 6, "IAudioClock");
+        else if (IsEqualIID(riid, __uuidof(ISimpleAudioVolume))) rt::com_thunk::patch_object_vtable(*ppv, 7, "ISimpleAudioVolume");
+        else if (IsEqualIID(riid, __uuidof(IAudioStreamVolume))) rt::com_thunk::patch_object_vtable(*ppv, 8, "IAudioStreamVolume");
+    }
     return hr;
 }
 
@@ -1006,7 +1015,7 @@ public:
                 if (o->take_type()) active_types_ &= ~o->type();
             }
         }
-        for (SpatialObject* o : ended) o->Release();
+        for (SpatialObject* o : ended) rt::com_thunk::host_call_com<2, ULONG>(o);
         if (more) SetEvent(event_);
         return S_OK;
     }
@@ -1027,6 +1036,7 @@ public:
             release_type(t);
             return E_OUTOFMEMORY;
         }
+        rt::com_thunk::patch_object_vtable(o, 9, "ISpatialAudioObject");
         *object = o;
         return S_OK;
     }
@@ -1061,7 +1071,7 @@ public:
     HRESULT end_of_stream(SpatialObject* o) {
         Lock l(lock_);
         if (!updating_) return SPTLAUDCLNT_E_OUT_OF_ORDER;
-        o->AddRef();
+        rt::com_thunk::host_call_com<1, ULONG>(o);
         ending_.push_back(o);
         return S_OK;
     }
@@ -1203,13 +1213,13 @@ private:
 };
 
 SpatialObject::SpatialObject(SpatialStream* stream, uint32_t type) : stream_(stream), type_(type) {
-    stream_->AddRef();
+    rt::com_thunk::host_call_com<1, ULONG>(stream_);
     stream_->add_object(this);
 }
 SpatialObject::~SpatialObject() {
     stream_->remove_object(this);
     if (take_type()) stream_->release_type(type_);
-    stream_->Release();
+    rt::com_thunk::host_call_com<2, ULONG>(stream_);
 }
 HRESULT SpatialObject::GetBuffer(BYTE** buffer, UINT32* length) {
     if (!buffer || !length) return E_POINTER;
@@ -1261,7 +1271,9 @@ public:
     }
     HRESULT STDMETHODCALLTYPE GetSupportedAudioObjectFormatEnumerator(IAudioFormatEnumerator** e) override {
         if (!e) return E_POINTER;
-        *e = new (std::nothrow) FormatEnumerator();
+        auto* fe = new (std::nothrow) FormatEnumerator();
+        if (fe) rt::com_thunk::patch_object_vtable(fe, 5, "IAudioFormatEnumerator");
+        *e = fe;
         return *e ? S_OK : E_OUTOFMEMORY;
     }
     HRESULT STDMETHODCALLTYPE GetMaxFrameCount(const WAVEFORMATEX* format, UINT32* frames) override {
@@ -1319,6 +1331,7 @@ public:
         }
         const HRESULT hr = s->QueryInterface(riid, out);
         s->Release();
+        if (SUCCEEDED(hr) && *out) rt::com_thunk::patch_object_vtable(*out, 11, "ISpatialAudioObjectRenderStream");
         return hr;
     }
     // ISpatialAudioClient2
@@ -1410,6 +1423,7 @@ public:
             if (!spatial) return E_OUTOFMEMORY;
             const HRESULT hr = spatial->QueryInterface(riid, ppv);
             spatial->Release();
+            if (SUCCEEDED(hr) && *ppv) rt::com_thunk::patch_object_vtable(*ppv, 13, "ISpatialAudioClient2");
             return hr;
         }
         if (!IsEqualIID(riid, __uuidof(IAudioClient)) && !IsEqualIID(riid, __uuidof(IAudioClient2)) &&
@@ -1421,6 +1435,7 @@ public:
         if (!client) return E_OUTOFMEMORY;
         const HRESULT hr = client->QueryInterface(riid, ppv);
         client->Release();
+        if (SUCCEEDED(hr) && *ppv) rt::com_thunk::patch_object_vtable(*ppv, 21, "IAudioClient3");
         return hr;
     }
     HRESULT STDMETHODCALLTYPE OpenPropertyStore(DWORD access, IPropertyStore** store) override {
@@ -1428,7 +1443,9 @@ public:
         *store = nullptr;
         if (access != STGM_READ && access != STGM_WRITE && access != STGM_READWRITE) return E_INVALIDARG;
         if (access != STGM_READ) return E_ACCESSDENIED;
-        *store = new (std::nothrow) PropertyStore();
+        auto* ps = new (std::nothrow) PropertyStore();
+        if (ps) rt::com_thunk::patch_object_vtable(ps, 8, "IPropertyStore");
+        *store = ps;
         return *store ? S_OK : E_OUTOFMEMORY;
     }
     HRESULT STDMETHODCALLTYPE GetId(LPWSTR* id) override {
@@ -1456,7 +1473,11 @@ private:
 
 IMMDevice* make_device(const char* reason) {
     auto* d = new (std::nothrow) Device();
-    if (d) note_served(reason);
+    if (d) {
+        rt::com_thunk::patch_object_vtable(static_cast<IMMDevice*>(d), 7, "IMMDevice");
+        rt::com_thunk::patch_object_vtable(static_cast<IMMEndpoint*>(d), 4, "IMMEndpoint");
+        note_served(reason);
+    }
     return d;
 }
 
@@ -1475,13 +1496,13 @@ public:
         *device = nullptr;
         if (index >= devices_.size()) return E_INVALIDARG;
         *device = devices_[index];
-        (*device)->AddRef();
+        rt::com_thunk::host_call_com<1, ULONG>(*device);
         return S_OK;
     }
 
 private:
     ~Collection() override {
-        for (IMMDevice* d : devices_) d->Release();
+        for (IMMDevice* d : devices_) rt::com_thunk::host_call_com<2, ULONG>(d);
     }
     std::vector<IMMDevice*> devices_;
 };
@@ -1530,6 +1551,7 @@ public:
         if (flow == eCapture || flow == eAll) {
             if (IMMDeviceEnumerator* h = host()) append_host(h, eCapture, mask, c);
         }
+        rt::com_thunk::patch_object_vtable(c, 5, "IMMDeviceCollection");
         *out = c;
         return S_OK;
     }
@@ -1647,6 +1669,7 @@ HRESULT serve_enumerator(IMMDeviceEnumerator* host, HRESULT host_hr, Mode mode, 
     if (!e) return E_OUTOFMEMORY;
     const HRESULT hr = e->QueryInterface(riid, ppv);
     e->Release();
+    if (SUCCEEDED(hr) && *ppv) rt::com_thunk::patch_object_vtable(*ppv, 8, "IMMDeviceEnumerator");
     return hr;
 }
 

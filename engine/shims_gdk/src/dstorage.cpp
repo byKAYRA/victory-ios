@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <cerrno>
 #include <d3d12.h>
+#include <gta6rt/com_thunk.h>
 
 #include <algorithm>
 #include <atomic>
@@ -873,7 +874,7 @@ public:
         e.fence = fence;
         e.value = value;
         if (fence) {
-            fence->AddRef();
+            rt::com_thunk::host_call_com<1, ULONG>(fence);  // AddRef
         } else {
             e.enqueue_error = E_DSTORAGE_INVALID_FENCE;
         }
@@ -1259,7 +1260,7 @@ private:
                 break;
             }
             case Entry::Type::Signal:
-                if (SUCCEEDED(hr)) hr = e.fence->Signal(e.value);
+                if (SUCCEEDED(hr)) hr = rt::com_thunk::host_call_com<10, HRESULT>(e.fence, e.value);  // Signal
                 notify_us = Timing::elapsed(begin);
                 if (leonida::dstorage::trace_enabled())
                     std::fprintf(stderr, "[rt] ds-signal queue=%p value=%llu hr=%08x\n", static_cast<void*>(this),
@@ -1645,9 +1646,9 @@ private:
     }
 
     static void release_references(Entry& e) {
-        if (e.file) e.file->Release();
-        if (e.status) e.status->Release();
-        if (e.fence) e.fence->Release();
+        if (e.file) e.file->File::Release();
+        if (e.status) e.status->StatusArray::Release();
+        if (e.fence) rt::com_thunk::host_call_com<2, ULONG>(e.fence);  // Release
         if (e.event) CloseHandle(e.event);
         e.event = nullptr;
         e.file = nullptr;
@@ -1762,6 +1763,7 @@ public:
             CloseHandle(h);
             return E_OUTOFMEMORY;
         }
+        rt::com_thunk::patch_object_vtable(f, 5, "IDStorageFileX");
         *ppv = static_cast<IDStorageFileX*>(f);
         return S_OK;
     }
@@ -1776,6 +1778,7 @@ public:
         if (!entries) return E_OUTOFMEMORY;
         auto* a = new (std::nothrow) StatusArray(capacity, std::move(entries));
         if (!a) return E_OUTOFMEMORY;
+        rt::com_thunk::patch_object_vtable(a, 5, "IDStorageStatusArrayX");
         *ppv = static_cast<IDStorageStatusArrayX*>(a);
         return S_OK;
     }
@@ -1816,9 +1819,10 @@ private:
         auto* q = new (std::nothrow) Queue(desc);
         if (!q) return E_OUTOFMEMORY;
         if (!q->start()) {
-            q->Release();
+            q->Queue::Release();
             return E_OUTOFMEMORY;
         }
+        rt::com_thunk::patch_object_vtable(q, 14, "IDStorageQueueX2");
         *ppv = static_cast<IDStorageQueueX2*>(q);
         return S_OK;
     }
@@ -1839,7 +1843,8 @@ HRESULT WINAPI dstorage_get_factory(REFIID riid, void** ppv) {
     *ppv = nullptr;
     if (!iid_policy().accept_creating(riid, Kind::Factory, "DStorageGetFactory")) return E_NOINTERFACE;
     Factory& f = factory();
-    f.AddRef();
+    f.Factory::AddRef();
+    rt::com_thunk::patch_object_vtable(&f, 11, "IDStorageFactoryX2");
     *ppv = static_cast<IDStorageFactoryX2*>(&f);
     return S_OK;
 }

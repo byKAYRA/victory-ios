@@ -44,7 +44,9 @@
 #include <XAsyncProvider.h>
 #include <XTaskQueue.h>
 
+#include "com_thunk.h"
 #include "gdk_platform.h"
+#include "shims.h"
 
 namespace rt::shims {
 void* xgameruntime_user_new_handle();   // xgameruntime_user.cpp
@@ -646,7 +648,14 @@ HRESULT STDMETHODCALLTYPE speech_enumerate_voices(void*, void* context, Installe
     HRESULT host_result;
     if (callback && call_host_speech<8>(host_result, context, callback)) return host_result;
     if (!callback) return E_INVALIDARG;
-    callback(&kSilentVoice, context);
+    uint64_t base = 0;
+    const uint64_t fn = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(callback));
+    if (rt::shims::mapped_image_base(fn, base)) {
+        gta6rt_isa_call_guest4(fn, reinterpret_cast<uintptr_t>(&kSilentVoice),
+                               reinterpret_cast<uintptr_t>(context), 0, 0);
+    } else {
+        callback(&kSilentVoice, context);
+    }
     return S_OK;
 }
 
@@ -822,6 +831,16 @@ namespace rt::shims {
 
 // Called by xgameruntime.cpp's QueryApiImpl for every class: true when the class is one of this file's, with *hr set.
 bool xgameruntime_offline_query(const GUID& class_id, REFIID interface_id, void** out, HRESULT* hr) {
+    static std::once_flag thunk_once;
+    std::call_once(thunk_once, [] {
+        g_event_object.vtable = rt::gdk::thunk_com_vtable(kEventVtable, "IXGameEvent");
+        g_ui_object.vtable = rt::gdk::thunk_com_vtable(kUiVtable, "IXGameUi");
+        g_streaming_object.vtable = rt::gdk::thunk_com_vtable(kStreamingVtable, "IXGameStreaming");
+        g_display_object.vtable = rt::gdk::thunk_com_vtable(kDisplayVtable, "IXDisplay");
+        g_user_device_object.vtable = rt::gdk::thunk_com_vtable(kUserDeviceVtable, "IXUserDevice");
+        g_accessibility_object.vtable = rt::gdk::thunk_com_vtable(kAccessibilityVtable, "IXAccessibility");
+        g_launcher_object.vtable = rt::gdk::thunk_com_vtable(kLauncherVtable, "IXLauncher");
+    });
     if (class_id == kEventClass) {
         *hr = event_query_interface(nullptr, interface_id, out);
         return true;

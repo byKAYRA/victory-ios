@@ -37,6 +37,8 @@
 #include <XAsyncProvider.h>
 #include <XTaskQueue.h>
 
+#include "com_thunk.h"
+
 namespace {
 
 // ---- Public GDK types (XStore.h, as the GDK reference documents them) ----
@@ -500,7 +502,7 @@ static_assert(std::size(kStoreVtable) == 84, "IUnknown + IXStoreImpl's 67 method
 #undef FN
 
 StoreObject* store_object() {
-    static StoreObject o{kStoreVtable};
+    static StoreObject o{rt::gdk::thunk_com_vtable(kStoreVtable, "IXStore")};
     return &o;
 }
 
