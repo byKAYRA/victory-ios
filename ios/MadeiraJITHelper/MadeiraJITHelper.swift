@@ -161,6 +161,7 @@ private enum MadeiraJITWork {
                         },
                         progress: { relayLog($0) })
                 }
+                relayLog("MadeiraJITHelper: enableJIT returned cleanly")
                 return .init(success: true,
                              message: "Madeira detached cleanly from its built-in JIT helper.",
                              txmPresent: StikJIT.isTXMPresent)
@@ -168,6 +169,7 @@ private enum MadeiraJITWork {
                 preconditionFailure("Handled above")
             }
         } catch {
+            relayLog("MadeiraJITHelper: caught error: \(error.localizedDescription)")
             return .init(success: false, message: error.localizedDescription,
                          txmPresent: StikJIT.isTXMPresent)
         }

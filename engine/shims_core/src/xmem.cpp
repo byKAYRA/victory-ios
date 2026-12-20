@@ -1137,6 +1137,7 @@ void* xmem_virtual_alloc(void* address, uint64_t size, uint32_t allocation_type,
     const uintptr_t b = reinterpret_cast<uintptr_t>(base);
     if (fresh && g_entry) make_run(b, (size + kSmallPage - 1) & ~(kSmallPage - 1));
     if (host_type & kMemCommit) {
+        if (size >= (1u << 20)) RTLOG(INFO, "xmem: commit %p size %llu protect 0x%x", base, static_cast<unsigned long long>(size), protect);
         if (g_entry && commit_in_run(b, size, vm_prot)) return base;
         note_plain_commit(size);
         if (gta6rt_vm_commit(base, size, vm_prot) != GTA6RT_OK) {

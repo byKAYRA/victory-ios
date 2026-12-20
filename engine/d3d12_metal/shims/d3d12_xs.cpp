@@ -250,6 +250,7 @@ HRESULT WINAPI D3D12XboxCreateDevice(IUnknown* adapter, const void* params, cons
     }
 #endif
 
+    std::fprintf(stderr, "[rt] d3d12_xs: D3D12XboxCreateDevice called\n");
     static auto create = reinterpret_cast<CreateDeviceFn>(host("D3D12CreateDevice"));
     if (!create) return result(method, E_NOTIMPL);
 
