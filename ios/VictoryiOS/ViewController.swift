@@ -1,6 +1,7 @@
 import UIKit
 import QuartzCore
 import UniformTypeIdentifiers
+import Darwin
 
 final class MetalHostView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
@@ -154,6 +155,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         bootButton.isEnabled = false
         peText = "\n  Built-in JIT (MadeiraJITHelper) başlatılıyor..."
         refreshLabel()
+        startJitHelperUdpLogServer()
         bootTrace("bootGame: sending enable pid=\(getpid()) pairingBytes=\(pairingData.count) scriptB64Len=\(scriptB64.count)")
         let req = MadeiraJITRequest.enable(
             targetPID: getpid(),
@@ -196,6 +198,47 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                 }
             }
         })
+    }
+
+    private static var udpLogStarted = false
+
+    private func startJitHelperUdpLogServer() {
+        guard !Self.udpLogStarted else { return }
+        Self.udpLogStarted = true
+        DispatchQueue.global(qos: .utility).async {
+            let s = Darwin.socket(AF_INET, SOCK_DGRAM, 0)
+            guard s >= 0 else { return }
+            var yes: Int32 = 1
+            setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = UInt16(49152).bigEndian
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let bindOk = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+                }
+            }
+            guard bindOk else { Darwin.close(s); return }
+            guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+                Darwin.close(s); return
+            }
+            let logUrl = docs.appendingPathComponent("jit_helper.log")
+            try? Data().write(to: logUrl, options: .atomic)
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let n = Darwin.recv(s, &buf, buf.count, 0)
+                if n <= 0 { break }
+                let chunk = Data(buf[0..<n])
+                if let fh = try? FileHandle(forWritingTo: logUrl) {
+                    _ = try? fh.seekToEnd()
+                    try? fh.write(contentsOf: chunk)
+                    try? fh.synchronize()
+                    try? fh.close()
+                }
+            }
+        }
     }
 
     private func loadPairingData() -> Data? {

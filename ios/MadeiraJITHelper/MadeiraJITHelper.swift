@@ -7,6 +7,7 @@
 
 import Foundation
 import os
+import Darwin
 #if !targetEnvironment(simulator)
 import StikJIT
 #endif
@@ -61,6 +62,30 @@ private enum MadeiraJITWork {
                   (try? verifyMounted()) == true else { throw error }
             NSLog("[MadeiraJIT] DDI cryptex already installed and mounted; retrying once")
             return try operation()
+        }
+    }
+
+    private static let udpSock: Int32 = {
+        let s = Darwin.socket(AF_INET, SOCK_DGRAM, 0)
+        return s
+    }()
+
+    static func relayLog(_ msg: String) {
+        NSLog("[MadeiraJIT] %@", msg)
+        let s = udpSock
+        guard s >= 0, let data = (msg + "\n").data(using: .utf8) else { return }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = UInt16(49152).bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        data.withUnsafeBytes { buf in
+            guard let base = buf.baseAddress else { return }
+            withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    _ = Darwin.sendto(s, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
         }
     }
 
@@ -132,9 +157,9 @@ private enum MadeiraJITWork {
                         script: .customBase64(scriptBase64),
                         forceScript: true,
                         preparationProgress: {
-                            NSLog("[MadeiraJIT] prepare: %@", String(describing: $0))
+                            relayLog("prepare: \(String(describing: $0))")
                         },
-                        progress: { NSLog("[MadeiraJIT] %@", $0) })
+                        progress: { relayLog($0) })
                 }
                 return .init(success: true,
                              message: "Madeira detached cleanly from its built-in JIT helper.",
