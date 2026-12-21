@@ -1008,11 +1008,11 @@ public:
         const bool terminal_only = sig->terminal_only();
         if (type_ == D3D12_COMMAND_LIST_TYPE_BUNDLE && (count_buffer || !terminal_only))
             return check(false);  // only a fixed count and one operation are legal in a bundle
-        const auto arg_desc = argument_([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(buffer, &_d); return _d; }());
+        const auto arg_desc = ([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(argument_buffer, &_d); return _d; }());
         if (arg_desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || argument_buffer_offset % 4 != 0)
             return check(false);
         if (count_buffer) {
-            const auto count_desc = count_([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(buffer, &_d); return _d; }());
+            const auto count_desc = ([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(count_buffer, &_d); return _d; }());
             if (count_desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || count_buffer_offset % 4 != 0 ||
                 count_desc.Width < sizeof(UINT) || count_buffer_offset > count_desc.Width - sizeof(UINT))
                 return check(false);

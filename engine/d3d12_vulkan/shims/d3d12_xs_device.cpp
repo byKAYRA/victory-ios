@@ -2682,8 +2682,9 @@ UploadChunk* upload_chunk_new(DeviceProxy* device, std::size_t size) {
         &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
         __uuidof(ID3D12Resource), reinterpret_cast<void**>(&resource));
     void* cpu = nullptr;
-    if (SUCCEEDED(hr) && resource && SUCCEEDED(rt::com_thunk::host_call_com<8, HRESULT>(resource, UINT(0), static_cast<const D3D12_RANGE*>(nullptr), &cpu)) && cpu &&
-        rt::com_thunk::host_call_com<11, UINT64>(resource) != 0) {
+    if (SUCCEEDED(hr) && resource &&
+        SUCCEEDED((rt::com_thunk::host_call_com<8, HRESULT>(resource, UINT(0), static_cast<const D3D12_RANGE*>(nullptr), &cpu))) &&
+        cpu && rt::com_thunk::host_call_com<11, UINT64>(resource) != 0) {
         chunk->resource = resource;
         chunk->cpu_base = static_cast<std::uint8_t*>(cpu);
         chunk->gpu_base = rt::com_thunk::host_call_com<11, UINT64>(resource);
