@@ -314,6 +314,15 @@ extern "C" bool XTaskQueueTryInvokeGuest1(uint64_t target, uint64_t a1) {
     return false;
 }
 
+extern "C" bool XTaskQueueTryInvokeGuest2Ret(uint64_t target, uint64_t a1, uint64_t a2, uint64_t* out_ret) {
+    if (g_xtq_is_guest && g_xtq_call_guest4 && g_xtq_is_guest(target)) {
+        const uint64_t r = g_xtq_call_guest4(target, a1, a2, 0, 0);
+        if (out_ret) *out_ret = r;
+        return true;
+    }
+    return false;
+}
+
 STDAPI_(void) XTaskQueueSetGuestInvoker(
     _In_opt_ XTaskQueueGuestCheckFn isGuest,
     _In_opt_ XTaskQueueCallGuest4Fn call4

@@ -750,7 +750,7 @@ HRESULT host_adapter(ID3D12Device* real, REFIID riid, void** out) {
     IDXGIFactory4* factory = nullptr;
     HRESULT hr = create_factory(__uuidof(IDXGIFactory4), reinterpret_cast<void**>(&factory));
     if (FAILED(hr) || !factory) return FAILED(hr) ? hr : DXGI_ERROR_NOT_FOUND;
-    hr = factory->EnumAdapterByLuid(real->GetAdapterLuid(), riid, out);
+    hr = rt::com_thunk::host_call_com<26, HRESULT>(factory, real->GetAdapterLuid(), &riid, out);
     rt::com_thunk::host_release(factory);
     return hr;
 }

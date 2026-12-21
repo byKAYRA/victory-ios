@@ -666,7 +666,7 @@ MetalQueue::~MetalQueue() {
         }
         work_cv_.notify_all();
         pthread_join(thread_of(worker_), nullptr);
-        munmap(worker_stack_, kWorkerStack);
+        if (worker_stack_) munmap(worker_stack_, kWorkerStack);
     }
     context_.forget_queue(progress_.get());
     {

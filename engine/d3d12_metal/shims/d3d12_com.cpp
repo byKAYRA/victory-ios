@@ -793,7 +793,7 @@ public:
             // be both source and destination: native D3D12 rejects it at Close. Check this before
             // the no-op is omitted from the recorded command list.
             D3D12_HEAP_PROPERTIES properties{};
-            if (FAILED(dst->GetHeapProperties(&properties, nullptr)) ||
+            if (FAILED(rt::com_thunk::host_call_com<14, HRESULT>(dst, &properties, static_cast<D3D12_HEAP_FLAGS*>(nullptr))) ||
                 properties.Type != D3D12_HEAP_TYPE_DEFAULT) return check(false);
         }
         check(list_.copy_resource({resource_id(dst), resource_id(src)}));
@@ -854,7 +854,8 @@ public:
             desc.Width - offset < leonida::predication_alignment)
             return check(false);
         D3D12_HEAP_PROPERTIES heap{};
-        if (SUCCEEDED(buffer->GetHeapProperties(&heap, nullptr)) && heap.Type == D3D12_HEAP_TYPE_READBACK)
+        if (SUCCEEDED(rt::com_thunk::host_call_com<14, HRESULT>(buffer, &heap, static_cast<D3D12_HEAP_FLAGS*>(nullptr))) &&
+            heap.Type == D3D12_HEAP_TYPE_READBACK)
             return check(false);
         check(list_.set_predication({resource_id(buffer), offset, u(op)}));
     }
@@ -1471,7 +1472,7 @@ private:
         std::memcpy(buffer_words.data(), words.data(), sizeof(buffer_words));
         g::Buffer buffer{};
         if (!g::decode(buffer_words, buffer)) return false;
-        const UINT64 base = resource->GetGPUVirtualAddress();
+        const UINT64 base = rt::com_thunk::host_call_com<11, D3D12_GPU_VIRTUAL_ADDRESS>(resource);
         if (buffer.address < base) return false;
         out.buffer = true;
         out.offset = buffer.address - base;

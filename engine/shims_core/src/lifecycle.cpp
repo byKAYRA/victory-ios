@@ -96,11 +96,21 @@ std::pair<int, int> fit_window_to_area(const Rect& area, int width, int height) 
 void request_suspend() {
     if (g_ending.exchange(true)) return;
     RTLOG(INFO, "lifecycle: window closed; running %zu suspend routine(s)", registered_notification_count());
-    std::thread([] {
+    gta6rt_thread_desc td{};
+    td.entry = [](void*) -> uint32_t {
         run_suspend_callbacks();
         RTLOG(INFO, "lifecycle: title suspended; exiting");
         process::abort_run(0);
-    }).detach();
+        return 0;
+    };
+    td.guest = 1;
+    gta6rt_thread* t = nullptr;
+    if (gta6rt_thread_create(&td, &t) == GTA6RT_OK && t) {
+        gta6rt_thread_release(t);
+    } else {
+        RTLOG(WARN, "lifecycle: could not spawn guest suspend thread; exiting");
+        process::abort_run(0);
+    }
     std::thread([] {
         std::this_thread::sleep_for(kSuspendDeadline);
         RTLOG(WARN, "lifecycle: suspend deadline elapsed; exiting");

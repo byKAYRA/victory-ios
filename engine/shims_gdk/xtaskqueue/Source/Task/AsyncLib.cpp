@@ -5,6 +5,20 @@
 #include "XTaskQueuePriv.h"
 #include "SpinLock.h"
 
+extern "C" bool XTaskQueueTryInvokeGuest2Ret(uint64_t target, uint64_t a1, uint64_t a2, uint64_t* out_ret);
+
+static inline HRESULT InvokeAsyncProvider(XAsyncProvider* provider, XAsyncOp op, const XAsyncProviderData* data) noexcept
+{
+    uint64_t ret = 0;
+    const uint64_t target = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(provider));
+    if (XTaskQueueTryInvokeGuest2Ret(target, static_cast<uint64_t>(op),
+                                     static_cast<uint64_t>(reinterpret_cast<uintptr_t>(data)), &ret))
+    {
+        return static_cast<HRESULT>(static_cast<uint32_t>(ret));
+    }
+    return provider(op, data);
+}
+
 #define ASYNC_BLOCK_SIG         0x41535942 // ASYB
 #define ASYNC_BLOCK_RESULT_SIG  0x41535242 // ASRB
 #define ASYNC_STATE_SIG         0x41535445 // ASTE
@@ -94,7 +108,7 @@ private:
             ProviderCleanupLocation loc = providerCleanup.exchange(ProviderCleanupLocation::CleanedUp);
             if (loc != ProviderCleanupLocation::CleanedUp)
             {
-                (void)provider(XAsyncOp::Cleanup, &providerData);
+                (void)InvokeAsyncProvider(provider, XAsyncOp::Cleanup, &providerData);
             }
         }
 
@@ -522,7 +536,7 @@ static void CleanupProviderForLocation(_Inout_ AsyncStateRef& state, _In_ Provid
 {
     if (state->providerCleanup.compare_exchange_strong(location, ProviderCleanupLocation::CleanedUp))
     {
-        (void)state->provider(XAsyncOp::Cleanup, &state->providerData);
+        (void)InvokeAsyncProvider(state->provider, XAsyncOp::Cleanup, &state->providerData);
     }
 }
 
@@ -648,7 +662,7 @@ static void CALLBACK WorkerCallback(
     }
     else
     {
-        HRESULT result = state->provider(XAsyncOp::DoWork, &state->providerData);
+        HRESULT result = InvokeAsyncProvider(state->provider, XAsyncOp::DoWork, &state->providerData);
 
         // Work routine can return E_PENDING if there is more work to do.  Otherwise
         // it either needs to be a failure or it should have called XAsyncComplete, which
@@ -797,7 +811,7 @@ STDAPI_(void) XAsyncCancel(
 
         if (TrySetProviderCleanup(state, ProviderCleanupLocation::InCancel))
         {
-            (void)state->provider(XAsyncOp::Cancel, &state->providerData);
+            (void)InvokeAsyncProvider(state->provider, XAsyncOp::Cancel, &state->providerData);
             RevertProviderCleanup(state, ProviderCleanupLocation::InCancel);
         }
     }
@@ -881,7 +895,7 @@ STDAPI XAsyncBegin(
     // necessary to ensure that the async call state is properly
     // cleaned up, both for us and for the user call.
 
-    HRESULT hr = provider(XAsyncOp::Begin, &state->providerData);
+    HRESULT hr = InvokeAsyncProvider(provider, XAsyncOp::Begin, &state->providerData);
     if (FAILED(hr))
     {
         XAsyncComplete(asyncBlock, hr, 0);
@@ -956,7 +970,7 @@ STDAPI XAsyncBeginAlloc(
     // necessary to ensure that the async call state is properly
     // cleaned up, both for us and for the user call.
 
-    HRESULT hr = provider(XAsyncOp::Begin, &state->providerData);
+    HRESULT hr = InvokeAsyncProvider(provider, XAsyncOp::Begin, &state->providerData);
 
     if (FAILED(hr))
     {
@@ -1172,7 +1186,7 @@ STDAPI XAsyncGetResult(
 
             state->providerData.bufferSize = bufferSize;
             state->providerData.buffer = buffer;
-            result = state->provider(XAsyncOp::GetResult, &state->providerData);
+            result = InvokeAsyncProvider(state->provider, XAsyncOp::GetResult, &state->providerData);
         }
     }
 

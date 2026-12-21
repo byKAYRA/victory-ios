@@ -236,7 +236,9 @@ Status MetalSwapchain::encode_present(MetalQueue* queue, const PresentDesc& desc
             id<MTLRenderPipelineState> pso = tone ? tone_pipeline(device_->mtl(), target.pixelFormat)
                                                   : device_->compose_pipeline(target.pixelFormat, blend);
             if (!pso) {
+                [enc updateFence:f.update afterStages:stages];
                 [enc endEncoding];
+                queue->end_command_buffer(cb);
                 return Status::pipeline_failed;
             }
             const double tw = t->desc().width, th = t->desc().height;

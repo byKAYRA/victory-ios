@@ -23,6 +23,7 @@
 #include "d3d12_com.h"
 #include "package_splash.h"
 
+#include <gta6rt/isa.h>
 #include <gta6rt/os.h>
 
 #include <mutex>
@@ -144,12 +145,29 @@ HRESULT WINAPI create_versioned_root_signature_deserializer(const void* data, SI
 
 void* xmem_descriptor_heap_alloc(std::size_t byte_size, std::uint64_t attributes) {
     const rt::shims::XMemAllocationHooks* hooks = rt::shims::xmem_allocation_hooks();
-    return (hooks && hooks->alloc) ? hooks->alloc(byte_size, attributes) : nullptr;
+    if (!hooks || !hooks->alloc) return nullptr;
+#if defined(__x86_64__)
+    return hooks->alloc(byte_size, attributes);
+#else
+    if (!gta6rt_isa_current_teb()) return nullptr;
+    const uint64_t ret = gta6rt_isa_call_guest4(
+        static_cast<gta6rt_gva>(reinterpret_cast<uintptr_t>(hooks->alloc)),
+        static_cast<uint64_t>(byte_size), attributes, 0, 0);
+    return reinterpret_cast<void*>(static_cast<uintptr_t>(ret));
+#endif
 }
 
 void xmem_descriptor_heap_free(void* ptr, std::uint64_t attributes) {
     const rt::shims::XMemAllocationHooks* hooks = rt::shims::xmem_allocation_hooks();
-    if (hooks && hooks->free) hooks->free(ptr, attributes);
+    if (!hooks || !hooks->free) return;
+#if defined(__x86_64__)
+    hooks->free(ptr, attributes);
+#else
+    if (!gta6rt_isa_current_teb()) return;
+    (void)gta6rt_isa_call_guest4(
+        static_cast<gta6rt_gva>(reinterpret_cast<uintptr_t>(hooks->free)),
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ptr)), attributes, 0, 0);
+#endif
 }
 
 // Measured shape: D3D12XboxCreateDevice(adapter, params, riid, out), where params is a 24-word block that is only

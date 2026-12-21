@@ -807,23 +807,14 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         """
         refreshLabel()
 
-        victory_memhost_probe { [weak self] mh in
-            guard let self else { return }
-            let err = withUnsafePointer(to: mh.error_msg) {
-                $0.withMemoryRebound(to: CChar.self, capacity: 128) { String(cString: $0) }
-            }
-            self.memHostText = """
-
-              MemoryHost (com.apple.ar.viewer):
-                Connected: \(mh.connected) (PID \(mh.ext_pid)) | 64MB: \(mh.mapped_64mb_ok)
-                Ext: \(mh.ext_footprint_mb)/\(mh.ext_available_mb) MB | Main: \(mh.main_footprint_after_mb)/\(mh.main_available_after_mb) MB
-                Note: \(err.isEmpty ? "OK" : err)
-            """
-            self.refreshLabel()
-        }
+        // Skip VictoryMemoryHost startup probe: the engine does not use the extension,
+        // and probing allocates 64 MB of dirty RAM permanently in the background extension.
+        memHostText = "\n  MemoryHost: disabled (saves 64 MB RAM)"
+        refreshLabel()
     }
 
     @objc private func pickPeFile() {
+        pickingPairing = false
         pickingSplash = false
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .item], asCopy: true)
         picker.delegate = self
@@ -832,11 +823,17 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     }
 
     @objc private func pickSplash() {
+        pickingPairing = false
         pickingSplash = true
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image, .png], asCopy: true)
         picker.delegate = self
         picker.allowsMultipleSelection = false
         present(picker, animated: true)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        pickingPairing = false
+        pickingSplash = false
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {

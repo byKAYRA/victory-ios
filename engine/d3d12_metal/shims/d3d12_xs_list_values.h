@@ -120,10 +120,10 @@ public:
     Timestamps& operator=(const Timestamps&) = delete;
     ~Timestamps() {
         if (readback_) {
-            if (values_) readback_->Unmap(0, nullptr);
-            readback_->Release();
+            if (values_) rt::com_thunk::host_call_com<9, void>(readback_, UINT(0), static_cast<const D3D12_RANGE*>(nullptr));
+            rt::com_thunk::host_release(readback_);
         }
-        if (heap_) heap_->Release();
+        if (heap_) rt::com_thunk::host_release(heap_);
     }
 
     // Null when the device cannot make the heap or the buffer: timestamps then come from the CPU clock at landing.
@@ -152,7 +152,10 @@ public:
         if (FAILED(device->CreateCommittedResource(&readback, D3D12_HEAP_FLAG_NONE, &buffer,
                                                    D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource),
                                                    reinterpret_cast<void**>(&stamps->readback_))) ||
-            !stamps->readback_ || FAILED(stamps->readback_->Map(0, nullptr, &mapped)) || !mapped)
+            !stamps->readback_ ||
+            FAILED(rt::com_thunk::host_call_com<8, HRESULT>(stamps->readback_, UINT(0),
+                                                            static_cast<const D3D12_RANGE*>(nullptr), &mapped)) ||
+            !mapped)
             return nullptr;
         stamps->values_ = static_cast<volatile std::uint64_t*>(mapped);
         return stamps;

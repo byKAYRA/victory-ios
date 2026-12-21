@@ -111,8 +111,8 @@ ReturnClass classify(const std::string& dll, const std::string& name) {
             name == "GetNameInfoW")
             return ReturnClass::EaiFail;
         if (starts_with(name, "WSA") && name != "WSAGetLastError" && name != "WSASetLastError" &&
-            name != "WSACloseEvent" && name != "WSAResetEvent" && name != "WSASetEvent" &&
-            name != "WSAWaitForMultipleEvents")
+            name != "WSACreateEvent" && name != "WSACloseEvent" && name != "WSAResetEvent" &&
+            name != "WSASetEvent" && name != "WSAWaitForMultipleEvents" && !starts_with(name, "WSAAsyncGet"))
             return ReturnClass::SocketError;
         if (name == "ConnectEx" || name == "AcceptEx") return ReturnClass::Other;
     } else if (dll == "xgameruntime.dll") {

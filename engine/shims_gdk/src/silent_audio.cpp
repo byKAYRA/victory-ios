@@ -159,28 +159,30 @@ WCHAR* co_task_string(const WCHAR* s) {
     return out;
 }
 
-// IUnknown for an object with one interface.
-template <class Iface>
+// IUnknown for an object with one interface. Uses CRTP so there are no extra C++ virtual slots
+// past the COM interface vtable (which patch_object_vtable replaces with an exact-length thunk table).
+template <class Derived, class Iface>
 class Unknown : public Iface {
 public:
     ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs_)); }
     ULONG STDMETHODCALLTYPE Release() override {
         const LONG n = InterlockedDecrement(&refs_);
-        if (n == 0) delete this;
+        if (n == 0) delete static_cast<Derived*>(this);
         return static_cast<ULONG>(n);
     }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
-        if (!IsEqualIID(riid, __uuidof(IUnknown)) && !answers(riid)) return E_NOINTERFACE;
+        if (!IsEqualIID(riid, __uuidof(IUnknown)) && !static_cast<const Derived*>(this)->answers(riid))
+            return E_NOINTERFACE;
         *ppv = static_cast<Iface*>(this);
-        AddRef();
+        Unknown::AddRef();
         return S_OK;
     }
 
 protected:
-    virtual ~Unknown() = default;
-    virtual bool answers(REFIID riid) const { return IsEqualIID(riid, __uuidof(Iface)); }
+    ~Unknown() = default;
+    bool answers(REFIID riid) const { return IsEqualIID(riid, __uuidof(Iface)); }
 
 private:
     LONG refs_ = 1;
@@ -293,7 +295,8 @@ private:
 
 // ---- IAudioClient3 --------------------------------------------------------------------------------------------
 
-class AudioClient final : public Unknown<IAudioClient3> {
+class AudioClient final : public Unknown<AudioClient, IAudioClient3> {
+    friend class Unknown<AudioClient, IAudioClient3>;
 public:
     // IAudioClient
     HRESULT STDMETHODCALLTYPE Initialize(AUDCLNT_SHAREMODE mode, DWORD flags, REFERENCE_TIME buffer_hns,
@@ -536,7 +539,7 @@ private:
         SRWLOCK& s_;
     };
 
-    ~AudioClient() override {
+    ~AudioClient() {
         clock_.stop();
 #if defined(GTA6RT_HAVE_AUDIO_OUT)
         pacer_.stop();
@@ -605,7 +608,7 @@ private:
     uint32_t period_frames() const { return static_cast<uint32_t>(period_hns_ * rate_ / 10000000); }
 #endif
 
-    bool answers(REFIID riid) const override {
+    bool answers(REFIID riid) const {
         return IsEqualIID(riid, __uuidof(IAudioClient)) || IsEqualIID(riid, __uuidof(IAudioClient2)) ||
                IsEqualIID(riid, __uuidof(IAudioClient3));
     }
@@ -704,19 +707,19 @@ private:
 };
 
 // The services hold their client.
-template <class Iface>
-class Service : public Unknown<Iface> {
+template <class Derived, class Iface>
+class Service : public Unknown<Derived, Iface> {
 public:
     explicit Service(AudioClient* client) : client_(client) {
         rt::com_thunk::host_call_com<1, ULONG>(client_);
     }
 
 protected:
-    ~Service() override { rt::com_thunk::host_call_com<2, ULONG>(client_); }
+    ~Service() { rt::com_thunk::host_call_com<2, ULONG>(client_); }
     AudioClient* client_;
 };
 
-class RenderClient final : public Service<IAudioRenderClient> {
+class RenderClient final : public Service<RenderClient, IAudioRenderClient> {
 public:
     using Service::Service;
     HRESULT STDMETHODCALLTYPE GetBuffer(UINT32 frames, BYTE** data) override { return client_->get_buffer(frames, data); }
@@ -725,7 +728,7 @@ public:
     }
 };
 
-class Clock final : public Service<IAudioClock> {
+class Clock final : public Service<Clock, IAudioClock> {
 public:
     using Service::Service;
     HRESULT STDMETHODCALLTYPE GetFrequency(UINT64* frequency) override {
@@ -745,7 +748,7 @@ public:
     }
 };
 
-class SimpleVolume final : public Service<ISimpleAudioVolume> {
+class SimpleVolume final : public Service<SimpleVolume, ISimpleAudioVolume> {
 public:
     using Service::Service;
     HRESULT STDMETHODCALLTYPE SetMasterVolume(float level, LPCGUID) override {
@@ -771,7 +774,7 @@ public:
     }
 };
 
-class StreamVolume final : public Service<IAudioStreamVolume> {
+class StreamVolume final : public Service<StreamVolume, IAudioStreamVolume> {
 public:
     using Service::Service;
     HRESULT STDMETHODCALLTYPE GetChannelCount(UINT32* count) override {
@@ -807,6 +810,106 @@ public:
     }
 };
 
+#if !defined(__x86_64__)
+static float audio_u64_to_f32(uint64_t v) {
+    uint32_t bits = static_cast<uint32_t>(v);
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
+static void simple_volume_set_master_thunk(gta6rt_guest_frame* f, void* user) {
+    using Fn = HRESULT (*)(void*, float, LPCGUID);
+    const float level = audio_u64_to_f32(f->xmm1);
+    const auto ctx = reinterpret_cast<LPCGUID>(static_cast<uintptr_t>(f->r8));
+    f->rax = static_cast<uint64_t>(static_cast<uint32_t>(
+        reinterpret_cast<Fn>(user)(reinterpret_cast<void*>(static_cast<uintptr_t>(f->rcx)), level, ctx)));
+}
+
+static void stream_volume_set_channel_thunk(gta6rt_guest_frame* f, void* user) {
+    using Fn = HRESULT (*)(void*, UINT32, float);
+    const UINT32 idx = static_cast<UINT32>(f->rdx);
+    const float level = audio_u64_to_f32(f->xmm2);
+    f->rax = static_cast<uint64_t>(static_cast<uint32_t>(
+        reinterpret_cast<Fn>(user)(reinterpret_cast<void*>(static_cast<uintptr_t>(f->rcx)), idx, level)));
+}
+
+static void spatial_obj_set_position_thunk(gta6rt_guest_frame* f, void* user) {
+    using Fn = HRESULT (*)(void*, float, float, float);
+    const float x = audio_u64_to_f32(f->xmm1);
+    const float y = audio_u64_to_f32(f->xmm2);
+    const float z = audio_u64_to_f32(f->xmm3);
+    f->rax = static_cast<uint64_t>(static_cast<uint32_t>(
+        reinterpret_cast<Fn>(user)(reinterpret_cast<void*>(static_cast<uintptr_t>(f->rcx)), x, y, z)));
+}
+
+static void spatial_obj_set_volume_thunk(gta6rt_guest_frame* f, void* user) {
+    using Fn = HRESULT (*)(void*, float);
+    const float vol = audio_u64_to_f32(f->xmm1);
+    f->rax = static_cast<uint64_t>(static_cast<uint32_t>(
+        reinterpret_cast<Fn>(user)(reinterpret_cast<void*>(static_cast<uintptr_t>(f->rcx)), vol)));
+}
+
+std::mutex g_audio_float_vt_mu;
+const void* const* g_simple_volume_vt = nullptr;
+const void* const* g_stream_volume_vt = nullptr;
+const void* const* g_spatial_object_vt = nullptr;
+
+static void patch_simple_volume_vtable(void* obj) {
+    if (!obj) return;
+    auto** slot = reinterpret_cast<const void* const**>(obj);
+    std::lock_guard<std::mutex> lock(g_audio_float_vt_mu);
+    if (!g_simple_volume_vt) {
+        const void* const* raw = *slot;
+        const void* const* wrapped = rt::com_thunk::wrap_vtable(raw, 7, "ISimpleAudioVolume");
+        auto* patched = new const void*[7];
+        std::memcpy(patched, wrapped, 7 * sizeof(void*));
+        patched[3] = rt::com_thunk::make_typed_thunk(&simple_volume_set_master_thunk, const_cast<void*>(raw[3]),
+                                                     "ISimpleAudioVolume::SetMasterVolume");
+        g_simple_volume_vt = patched;
+    }
+    *slot = g_simple_volume_vt;
+}
+
+static void patch_stream_volume_vtable(void* obj) {
+    if (!obj) return;
+    auto** slot = reinterpret_cast<const void* const**>(obj);
+    std::lock_guard<std::mutex> lock(g_audio_float_vt_mu);
+    if (!g_stream_volume_vt) {
+        const void* const* raw = *slot;
+        const void* const* wrapped = rt::com_thunk::wrap_vtable(raw, 8, "IAudioStreamVolume");
+        auto* patched = new const void*[8];
+        std::memcpy(patched, wrapped, 8 * sizeof(void*));
+        patched[4] = rt::com_thunk::make_typed_thunk(&stream_volume_set_channel_thunk, const_cast<void*>(raw[4]),
+                                                     "IAudioStreamVolume::SetChannelVolume");
+        g_stream_volume_vt = patched;
+    }
+    *slot = g_stream_volume_vt;
+}
+
+static void patch_spatial_object_vtable(void* obj) {
+    if (!obj) return;
+    auto** slot = reinterpret_cast<const void* const**>(obj);
+    std::lock_guard<std::mutex> lock(g_audio_float_vt_mu);
+    if (!g_spatial_object_vt) {
+        const void* const* raw = *slot;
+        const void* const* wrapped = rt::com_thunk::wrap_vtable(raw, 9, "ISpatialAudioObject");
+        auto* patched = new const void*[9];
+        std::memcpy(patched, wrapped, 9 * sizeof(void*));
+        patched[7] = rt::com_thunk::make_typed_thunk(&spatial_obj_set_position_thunk, const_cast<void*>(raw[7]),
+                                                     "ISpatialAudioObject::SetPosition");
+        patched[8] = rt::com_thunk::make_typed_thunk(&spatial_obj_set_volume_thunk, const_cast<void*>(raw[8]),
+                                                     "ISpatialAudioObject::SetVolume");
+        g_spatial_object_vt = patched;
+    }
+    *slot = g_spatial_object_vt;
+}
+#else
+static void patch_simple_volume_vtable(void*) {}
+static void patch_stream_volume_vtable(void*) {}
+static void patch_spatial_object_vtable(void*) {}
+#endif
+
 HRESULT AudioClient::GetService(REFIID riid, void** ppv) {
     if (!ppv) return E_POINTER;
     *ppv = nullptr;
@@ -829,8 +932,8 @@ HRESULT AudioClient::GetService(REFIID riid, void** ppv) {
     if (SUCCEEDED(hr) && *ppv) {
         if (IsEqualIID(riid, __uuidof(IAudioRenderClient))) rt::com_thunk::patch_object_vtable(*ppv, 5, "IAudioRenderClient");
         else if (IsEqualIID(riid, __uuidof(IAudioClock))) rt::com_thunk::patch_object_vtable(*ppv, 6, "IAudioClock");
-        else if (IsEqualIID(riid, __uuidof(ISimpleAudioVolume))) rt::com_thunk::patch_object_vtable(*ppv, 7, "ISimpleAudioVolume");
-        else if (IsEqualIID(riid, __uuidof(IAudioStreamVolume))) rt::com_thunk::patch_object_vtable(*ppv, 8, "IAudioStreamVolume");
+        else if (IsEqualIID(riid, __uuidof(ISimpleAudioVolume))) patch_simple_volume_vtable(*ppv);
+        else if (IsEqualIID(riid, __uuidof(IAudioStreamVolume))) patch_stream_volume_vtable(*ppv);
     }
     return hr;
 }
@@ -858,7 +961,7 @@ bool is_object_format(const WAVEFORMATEX* f) {
 
 bool one_type(uint32_t t) { return t != 0 && (t & (t - 1)) == 0; }
 
-class FormatEnumerator final : public Unknown<IAudioFormatEnumerator> {
+class FormatEnumerator final : public Unknown<FormatEnumerator, IAudioFormatEnumerator> {
 public:
     FormatEnumerator() { object_format(&format_); }
     HRESULT STDMETHODCALLTYPE GetCount(UINT32* count) override {
@@ -880,7 +983,8 @@ private:
 
 class SpatialStream;
 
-class SpatialObject final : public Unknown<ISpatialAudioObject> {
+class SpatialObject final : public Unknown<SpatialObject, ISpatialAudioObject> {
+    friend class Unknown<SpatialObject, ISpatialAudioObject>;
 public:
     SpatialObject(SpatialStream* stream, uint32_t type);
     HRESULT STDMETHODCALLTYPE GetBuffer(BYTE** buffer, UINT32* length) override;
@@ -912,7 +1016,7 @@ public:
     std::atomic<float> volume_{1.0f};
 
 private:
-    ~SpatialObject() override;
+    ~SpatialObject();
     SpatialStream* stream_;
     uint32_t type_;
     LONG active_ = 1;
@@ -920,7 +1024,8 @@ private:
     LONG ending_ = 0;
 };
 
-class SpatialStream final : public Unknown<ISpatialAudioObjectRenderStream> {
+class SpatialStream final : public Unknown<SpatialStream, ISpatialAudioObjectRenderStream> {
+    friend class Unknown<SpatialStream, ISpatialAudioObjectRenderStream>;
 public:
     SpatialStream(HANDLE event, uint32_t mask) : event_(event), mask_(mask) {
         scratch_.assign(static_cast<size_t>(kObjectFrames) * 4, 0);
@@ -1036,7 +1141,7 @@ public:
             release_type(t);
             return E_OUTOFMEMORY;
         }
-        rt::com_thunk::patch_object_vtable(o, 9, "ISpatialAudioObject");
+        patch_spatial_object_vtable(o);
         *object = o;
         return S_OK;
     }
@@ -1086,7 +1191,7 @@ private:
         ~Lock() { ReleaseSRWLockExclusive(&s_); }
         SRWLOCK& s_;
     };
-    ~SpatialStream() override {  // ending_ is empty: each entry holds the stream
+    ~SpatialStream() {  // ending_ is empty: each entry holds the stream
         clock_.stop();
 #if defined(GTA6RT_HAVE_AUDIO_OUT)
         pacer_.stop();
@@ -1236,7 +1341,8 @@ HRESULT SpatialObject::SetEndOfStream(UINT32) {
     return hr;
 }
 
-class SpatialClient final : public Unknown<ISpatialAudioClient2> {
+class SpatialClient final : public Unknown<SpatialClient, ISpatialAudioClient2> {
+    friend class Unknown<SpatialClient, ISpatialAudioClient2>;
 public:
     HRESULT STDMETHODCALLTYPE GetStaticObjectPosition(AudioObjectType type, float* x, float* y, float* z) override {
         if (!x || !y || !z) return E_POINTER;
@@ -1346,7 +1452,7 @@ public:
     }
 
 private:
-    bool answers(REFIID riid) const override {
+    bool answers(REFIID riid) const {
         return IsEqualIID(riid, __uuidof(ISpatialAudioClient)) || IsEqualIID(riid, __uuidof(ISpatialAudioClient2));
     }
     static inline LONG g_spatial_logged = 0;
@@ -1354,7 +1460,7 @@ private:
 
 // ---- IPropertyStore -------------------------------------------------------------------------------------------
 
-class PropertyStore final : public Unknown<IPropertyStore> {
+class PropertyStore final : public Unknown<PropertyStore, IPropertyStore> {
 public:
     HRESULT STDMETHODCALLTYPE GetCount(DWORD* count) override {
         if (!count) return E_POINTER;
@@ -1483,7 +1589,8 @@ IMMDevice* make_device(const char* reason) {
 
 // ---- IMMDeviceCollection --------------------------------------------------------------------------------------
 
-class Collection final : public Unknown<IMMDeviceCollection> {
+class Collection final : public Unknown<Collection, IMMDeviceCollection> {
+    friend class Unknown<Collection, IMMDeviceCollection>;
 public:
     void add(IMMDevice* device) { devices_.push_back(device); }  // takes the reference
     HRESULT STDMETHODCALLTYPE GetCount(UINT* count) override {
@@ -1501,7 +1608,7 @@ public:
     }
 
 private:
-    ~Collection() override {
+    ~Collection() {
         for (IMMDevice* d : devices_) rt::com_thunk::host_call_com<2, ULONG>(d);
     }
     std::vector<IMMDevice*> devices_;
@@ -1524,7 +1631,8 @@ HRESULT append_host(IMMDeviceEnumerator* host, EDataFlow flow, DWORD mask, Colle
 
 // ---- IMMDeviceEnumerator --------------------------------------------------------------------------------------
 
-class Enumerator final : public Unknown<IMMDeviceEnumerator> {
+class Enumerator final : public Unknown<Enumerator, IMMDeviceEnumerator> {
+    friend class Unknown<Enumerator, IMMDeviceEnumerator>;
 public:
     Enumerator(IMMDeviceEnumerator* host, HRESULT host_hr, Mode mode, HostFactory factory)
         : host_(host), host_hr_(host_hr), mode_(mode), factory_(factory) {
@@ -1599,7 +1707,7 @@ public:
     }
 
 private:
-    ~Enumerator() override {
+    ~Enumerator() {
         if (host_) host_->Release();
     }
 

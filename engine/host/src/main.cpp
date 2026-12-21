@@ -1410,7 +1410,10 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_METAL_COMPILE_LARGE", "1");
     ios_set_env("GTA6RT_METAL_ARCHIVE_CLOSE_S", "15");
     ios_set_env("GTA6RT_METAL_MACHINE_GUARD_MB", "0");
-    ios_set_env("GTA6RT_FEX_TSO", "1");
+    // Keep TSO off on iOS: unaligned EXC_ARM_DA_ALIGN faults cannot be delivered through
+    // debugserver while MadeiraJITHelper is attached, causing it to detach after 8 retries
+    // and blocking subsequent JIT CodeBuffer allocations.
+    ios_set_env("GTA6RT_FEX_TSO", "0");
     ios_set_env("GTA6RT_SOURCE_ROOT", package_dir);
     if (const char* lan_url = getenv("GTA6RT_LAN_URL"); lan_url && *lan_url) {
         const std::string lan_cache = std::string(run_dir) + "/lan_cache";
