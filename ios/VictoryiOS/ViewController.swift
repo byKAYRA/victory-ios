@@ -598,36 +598,58 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 
             // Expand tiny RPF9 TOC stubs (Documents/game/rpf_stubs/<rel>.rpftoc -> Documents/game/<rel>)
             // preserving the authentic header + TOC prefix and sparsely sizing via ftruncate.
-            let stubRoot = gameDir.appendingPathComponent("rpf_stubs", isDirectory: true)
-            if let enumerator = fm.enumerator(at: stubRoot, includingPropertiesForKeys: [.isRegularFileKey]) {
+            // Resolve symlinks on both root and enumerated URLs: DocumentDirectory returns /var/...
+            // while FileManager.enumerator yields /private/var/..., which breaks raw prefix matching.
+            let stubRoot = gameDir.appendingPathComponent("rpf_stubs", isDirectory: true).resolvingSymlinksInPath()
+            if !fm.fileExists(atPath: stubRoot.path) {
+                self.bootTrace("rpfstub dir missing: \(stubRoot.path)")
+            } else if let enumerator = fm.enumerator(at: stubRoot, includingPropertiesForKeys: [.isRegularFileKey]) {
                 var stubFiles: [URL] = []
                 for case let url as URL in enumerator where url.pathExtension.lowercased() == "rpftoc" {
-                    stubFiles.append(url)
+                    stubFiles.append(url.resolvingSymlinksInPath())
                 }
                 stubFiles.sort { $0.path < $1.path }
                 let stubPrefix = stubRoot.path.hasSuffix("/") ? stubRoot.path : stubRoot.path + "/"
+                var expanded = 0
+                var skipped = 0
+                var failed = 0
                 for stubUrl in stubFiles {
-                    guard stubUrl.path.hasPrefix(stubPrefix) else { continue }
-                    let relWithExt = String(stubUrl.path.dropFirst(stubPrefix.count))
-                    guard relWithExt.lowercased().hasSuffix(".rpftoc") else { continue }
+                    let stubPath = stubUrl.path
+                    guard stubPath.hasPrefix(stubPrefix) else {
+                        skipped += 1
+                        self.bootTrace("rpfstub skip prefix mismatch: \(stubPath) vs \(stubPrefix)")
+                        continue
+                    }
+                    let relWithExt = String(stubPath.dropFirst(stubPrefix.count))
+                    guard relWithExt.lowercased().hasSuffix(".rpftoc") else {
+                        skipped += 1
+                        continue
+                    }
                     let rel = String(relWithExt.dropLast(7))
-                    let dstUrl = gameDir.appendingPathComponent(rel)
+                    let dstUrl = gameDir.appendingPathComponent(rel, isDirectory: false)
                     guard let fh = try? FileHandle(forReadingFrom: stubUrl),
                           let hdr = try? fh.read(upToCount: 20), hdr.count == 20 else {
+                        failed += 1
                         self.bootTrace("rpfstub bad header: \(rel)")
                         continue
                     }
                     let magic = String(data: hdr.subdata(in: 0..<8), encoding: .ascii) ?? ""
                     let origSize = hdr.subdata(in: 8..<16).withUnsafeBytes { $0.loadUnaligned(as: UInt64.self) }
                     let prefixLen = hdr.subdata(in: 16..<20).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
-                    guard magic == "RPFSTUB1", origSize > 0, Int(prefixLen) <= 16 * 1024 * 1024 else {
+                    guard magic == "RPFSTUB1",
+                          origSize > 0,
+                          origSize <= UInt64(Int64.max),
+                          UInt64(prefixLen) <= origSize,
+                          Int(prefixLen) <= 16 * 1024 * 1024 else {
                         try? fh.close()
+                        failed += 1
                         self.bootTrace("rpfstub invalid meta: \(rel) magic=\(magic) orig=\(origSize) pfx=\(prefixLen)")
                         continue
                     }
                     guard let prefixData = try? fh.read(upToCount: Int(prefixLen)),
                           prefixData.count == Int(prefixLen) else {
                         try? fh.close()
+                        failed += 1
                         self.bootTrace("rpfstub truncated payload: \(rel)")
                         continue
                     }
@@ -640,10 +662,14 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                         try? dfh.close()
                         upToDate = (cur == prefixData.subdata(in: 0..<checkLen))
                     }
-                    if upToDate { continue }
+                    if upToDate {
+                        skipped += 1
+                        continue
+                    }
                     try? fm.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
                     let fd = Darwin.open(dstUrl.path, O_RDWR | O_CREAT | O_TRUNC, 0o644)
                     guard fd >= 0 else {
+                        failed += 1
                         self.bootTrace("rpfstub open failed: \(rel) errno=\(errno)")
                         continue
                     }
@@ -657,19 +683,28 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                         }
                     }
                     guard written == prefixData.count else {
+                        let werr = errno
                         Darwin.close(fd)
-                        self.bootTrace("rpfstub write failed: \(rel) wrote=\(written)/\(prefixData.count) errno=\(errno)")
+                        Darwin.unlink(dstUrl.path)
+                        failed += 1
+                        self.bootTrace("rpfstub write failed: \(rel) wrote=\(written)/\(prefixData.count) errno=\(werr)")
                         continue
                     }
                     let trc = Darwin.ftruncate(fd, off_t(origSize))
                     let terr = errno
                     Darwin.close(fd)
                     if trc == 0 {
+                        expanded += 1
                         self.bootTrace("rpfstub ok: \(rel) prefix=\(prefixData.count) logical=\(origSize)")
                     } else {
+                        Darwin.unlink(dstUrl.path)
+                        failed += 1
                         self.bootTrace("rpfstub ftruncate failed: \(rel) errno=\(terr) orig=\(origSize)")
                     }
                 }
+                self.bootTrace("rpfstub summary: found=\(stubFiles.count) expanded=\(expanded) skipped=\(skipped) failed=\(failed)")
+            } else {
+                self.bootTrace("rpfstub enumerator nil: \(stubRoot.path)")
             }
 
             let exeUrl = gameDir.appendingPathComponent("game_scarlett_master.exe")
