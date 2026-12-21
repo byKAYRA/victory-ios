@@ -32,6 +32,9 @@
 #include <sys/sysctl.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 #include <algorithm>
 #include <cinttypes>
@@ -656,6 +659,10 @@ gta6rt_status backend_init(const gta6rt_isa_config*) {
     FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, "1");
     const char* tso = getenv("GTA6RT_FEX_TSO");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_TSOENABLED, tso && !strcmp(tso, "0") ? "0" : "1");
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    const char* disable_l2 = getenv("GTA6RT_FEX_DISABLE_L2");
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_DISABLEL2CACHE, disable_l2 && !strcmp(disable_l2, "0") ? "0" : "1");
+#endif
     if (const char* mb = getenv("GTA6RT_FEX_MULTIBLOCK")) FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, mb);
 
     static const uint8_t kCbRet[16] = {0x0F, 0x3E, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,

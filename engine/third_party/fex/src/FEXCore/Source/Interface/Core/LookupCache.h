@@ -17,6 +17,9 @@
 #include <stddef.h>
 #include <utility>
 #include <mutex>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 namespace FEXCore {
 struct LookupCacheBaseLockToken {
@@ -461,9 +464,13 @@ private:
   size_t TotalCacheSize;
 
   // Start with 8k entries in L1 to give 128KB of L1 cache to each thread.
-  // Max out at 1 million entries to give each thread 16MB of L1 cache maximum.
+  // Max out at 1 million entries (16MB) on desktop, or 128k entries (2MB) on VA-constrained iOS.
   constexpr static size_t MIN_L1_ENTRIES = 8 * 1024;        // Must be a power of 2
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  constexpr static size_t MAX_L1_ENTRIES = 128 * 1024;      // Must be a power of 2 (2 MiB)
+#else
   constexpr static size_t MAX_L1_ENTRIES = 1 * 1024 * 1024; // Must be a power of 2
+#endif
 
   constexpr static size_t CODE_SIZE = 128 * 1024 * 1024;
   constexpr static size_t SIZE_PER_PAGE = FEXCore::Utils::FEX_PAGE_SIZE * sizeof(LookupCacheEntry);

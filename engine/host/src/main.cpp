@@ -687,6 +687,87 @@ void seh_remove_veh(gta6rt_guest_frame* f, void*) {
     f->rax = (gta6rt_seh_remove_vectored_handler(reinterpret_cast<void*>(f->rcx)) == GTA6RT_OK) ? 1 : 0;
 }
 
+bool seh_is_informational_code(uint32_t code) {
+    return code == 0x406D1388u || code == 0x40010006u || code == 0x4001000Au;
+}
+
+void seh_raise_exception(gta6rt_guest_frame* f, void*) {
+    const uint32_t code = static_cast<uint32_t>(f->rcx);
+    if (seh_is_informational_code(code)) return;
+    const uint32_t flags = static_cast<uint32_t>(f->rdx) & 1u;  // EXCEPTION_NONCONTINUABLE
+    uint32_t count = static_cast<uint32_t>(f->r8);
+    if (count > GTA6RT_X64_EXCEPTION_MAX_PARAMS) count = GTA6RT_X64_EXCEPTION_MAX_PARAMS;
+    gta6rt_x64_exception_record rec{};
+    rec.code = code;
+    rec.flags = flags;
+    if (f->r9 && count) {
+        rec.n_params = count;
+        std::memcpy(rec.params, reinterpret_cast<const void*>(f->r9), count * sizeof(uint64_t));
+    }
+    alignas(16) gta6rt_x64_context ctx{};
+    const bool captured = gta6rt_isa_capture_guest_context(&ctx) == GTA6RT_OK;
+    if (!captured) {
+        ctx.context_flags = 0x0010000Bu;
+        ctx.rsp = f->rsp ? (f->rsp + 8) : 0;
+        if (f->rsp) std::memcpy(&ctx.rip, reinterpret_cast<const void*>(f->rsp), 8);
+    }
+    rec.address = ctx.rip;
+    if (gta6rt_seh_dispatch(&rec, &ctx) == GTA6RT_OK && captured) {
+        gta6rt_isa_resume_guest_context(&ctx);
+    }
+}
+
+void seh_rtl_raise_exception(gta6rt_guest_frame* f, void*) {
+    if (!f->rcx) return;
+    gta6rt_x64_exception_record rec{};
+    std::memcpy(&rec, reinterpret_cast<const void*>(f->rcx), sizeof(rec));
+    if (seh_is_informational_code(rec.code)) return;
+    alignas(16) gta6rt_x64_context ctx{};
+    const bool captured = gta6rt_isa_capture_guest_context(&ctx) == GTA6RT_OK;
+    if (!captured) {
+        ctx.context_flags = 0x0010000Bu;
+        ctx.rsp = f->rsp ? (f->rsp + 8) : 0;
+        if (f->rsp) std::memcpy(&ctx.rip, reinterpret_cast<const void*>(f->rsp), 8);
+    }
+    if (!rec.address) rec.address = ctx.rip;
+    if (gta6rt_seh_dispatch(&rec, &ctx) == GTA6RT_OK && captured) {
+        gta6rt_isa_resume_guest_context(&ctx);
+    }
+}
+
+void seh_capture_stack_back_trace(gta6rt_guest_frame* f, void*) {
+    const uint32_t skip = static_cast<uint32_t>(f->rcx);
+    const uint32_t capture = static_cast<uint32_t>(f->rdx);
+    auto** out_trace = reinterpret_cast<void**>(f->r8);
+    auto* out_hash = reinterpret_cast<uint32_t*>(f->r9);
+    if (out_hash) *out_hash = 0;
+    if (!out_trace || capture == 0) {
+        f->rax = 0;
+        return;
+    }
+    alignas(16) gta6rt_x64_context ctx{};
+    if (gta6rt_isa_capture_guest_context(&ctx) != GTA6RT_OK) {
+        f->rax = 0;
+        return;
+    }
+    const uint32_t want = skip + capture;
+    uint64_t pcs[128];
+    const uint32_t cap = want < 128 ? want : 128;
+    const uint32_t got = gta6rt_seh_backtrace(&ctx, pcs, cap);
+    if (got <= skip) {
+        f->rax = 0;
+        return;
+    }
+    const uint32_t out_n = got - skip;
+    uint32_t h = 0;
+    for (uint32_t i = 0; i < out_n; ++i) {
+        out_trace[i] = reinterpret_cast<void*>(static_cast<uintptr_t>(pcs[skip + i]));
+        h ^= static_cast<uint32_t>(pcs[skip + i] ^ (pcs[skip + i] >> 32));
+    }
+    if (out_hash) *out_hash = h;
+    f->rax = out_n;
+}
+
 unsigned register_seh_frame_exports() {
     const struct {
         const char* name;
@@ -698,7 +779,10 @@ unsigned register_seh_frame_exports() {
                 {"RtlCaptureContext", &seh_capture_context},
                 {"RtlVirtualUnwind", &seh_virtual_unwind},
                 {"AddVectoredExceptionHandler", &seh_add_veh},
-                {"RemoveVectoredExceptionHandler", &seh_remove_veh}};
+                {"RemoveVectoredExceptionHandler", &seh_remove_veh},
+                {"RaiseException", &seh_raise_exception},
+                {"RtlRaiseException", &seh_rtl_raise_exception},
+                {"RtlCaptureStackBackTrace", &seh_capture_stack_back_trace}};
     unsigned n = 0;
     for (const auto& r : rows) {
         rt::shims::Found f;
