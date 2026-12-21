@@ -153,8 +153,8 @@ public:
                                                    D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource),
                                                    reinterpret_cast<void**>(&stamps->readback_))) ||
             !stamps->readback_ ||
-            FAILED(rt::com_thunk::host_call_com<8, HRESULT>(stamps->readback_, UINT(0),
-                                                            static_cast<const D3D12_RANGE*>(nullptr), &mapped)) ||
+            FAILED((rt::com_thunk::host_call_com<8, HRESULT>(stamps->readback_, UINT(0),
+                                                             static_cast<const D3D12_RANGE*>(nullptr), &mapped))) ||
             !mapped)
             return nullptr;
         stamps->values_ = static_cast<volatile std::uint64_t*>(mapped);
