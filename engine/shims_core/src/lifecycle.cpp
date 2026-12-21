@@ -97,12 +97,12 @@ void request_suspend() {
     if (g_ending.exchange(true)) return;
     RTLOG(INFO, "lifecycle: window closed; running %zu suspend routine(s)", registered_notification_count());
     gta6rt_thread_desc td{};
-    td.entry = [](void*) -> uint32_t {
+    td.fn = [](void*) {
         run_suspend_callbacks();
         RTLOG(INFO, "lifecycle: title suspended; exiting");
         process::abort_run(0);
-        return 0;
     };
+    td.name = "lifecycle-suspend";
     td.guest = 1;
     gta6rt_thread* t = nullptr;
     if (gta6rt_thread_create(&td, &t) == GTA6RT_OK && t) {
