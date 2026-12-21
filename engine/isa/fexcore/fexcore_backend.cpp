@@ -357,6 +357,9 @@ void record_from_sync_fault(FexThread* ft, gta6rt_x64_exception_record* r) {
                 r->code = 0xC0000096;  // EXCEPTION_PRIV_INSTRUCTION
                 return;
             }
+        } else if (f.TrapNo == FEXCore::X86State::X86_TRAPNO_DE) {
+            r->code = 0xC0000094;  // EXCEPTION_INT_DIVIDE_BY_ZERO
+            return;
         } else if (f.TrapNo == FEXCore::X86State::X86_TRAPNO_OF) {
             r->code = 0xC0000095;
             return;
@@ -470,7 +473,9 @@ void on_signal(int sig, siginfo_t* si, void* ucv) {
         chain(sig, si, ucv);
         return;
     }
-    const bool is_write = (mc->__es.__esr >> 6) & 1;
+    const uint32_t ec = (mc->__es.__esr >> 26) & 0x3fu;
+    const bool is_data_abort = (ec == 0x24u || ec == 0x25u);
+    const bool is_write = is_data_abort && (((mc->__es.__esr >> 6) & 1u) != 0);
     if (sig == SIGSEGV || sig == SIGBUS) {
         const gta6rt_vm_fault_result vr = gta6rt_vm_handle_fault(si->si_addr, is_write ? 1 : 0);
         if (vr == GTA6RT_VM_FAULT_RETRY) return;

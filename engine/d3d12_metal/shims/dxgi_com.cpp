@@ -121,9 +121,12 @@ bool valid_flip_buffer_count(UINT count) {
 
 bool is_direct_present_queue(IUnknown* candidate) {
     ID3D12CommandQueue* queue = nullptr;
-    if (!candidate || FAILED(candidate->QueryInterface(IID_PPV_ARGS(&queue))) || !queue) return false;
-    const bool direct = queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT;
-    queue->Release();
+    if (!candidate || FAILED(rt::com_thunk::host_qi(candidate, __uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&queue))) || !queue)
+        return false;
+    D3D12_COMMAND_QUEUE_DESC qd{};
+    rt::com_thunk::host_call_com<18, D3D12_COMMAND_QUEUE_DESC*>(queue, &qd);
+    const bool direct = qd.Type == D3D12_COMMAND_LIST_TYPE_DIRECT;
+    rt::com_thunk::host_release(queue);
     return direct;
 }
 
@@ -821,8 +824,9 @@ public:
                                          IDXGISwapChain1** out) {
         if (!device || !hwnd || !desc || !out) return DXGI_ERROR_INVALID_CALL;
         ID3D12CommandQueue* queue = nullptr;
-        if (FAILED(device->QueryInterface(IID_PPV_ARGS(&queue))) || !queue) return DXGI_ERROR_INVALID_CALL;
-        queue->Release();
+        if (FAILED(rt::com_thunk::host_qi(device, __uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(&queue))) || !queue)
+            return DXGI_ERROR_INVALID_CALL;
+        rt::com_thunk::host_release(queue);
         if (desc->SwapEffect != DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL && desc->SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD)
             return DXGI_ERROR_INVALID_CALL;
         if (desc->Scaling != DXGI_SCALING_STRETCH && desc->Scaling != DXGI_SCALING_NONE) return DXGI_ERROR_INVALID_CALL;
@@ -877,12 +881,12 @@ public:
             virtual HRESULT STDMETHODCALLTYPE put_MessageHandled(unsigned char value) = 0;
         };
         ICoreWindowInterop* interop = nullptr;
-        if (FAILED(window->QueryInterface(kIID_ICoreWindowInterop, reinterpret_cast<void**>(&interop))) || !interop) {
+        if (FAILED(rt::com_thunk::host_qi(window, kIID_ICoreWindowInterop, reinterpret_cast<void**>(&interop))) || !interop) {
             return DXGI_ERROR_INVALID_CALL;
         }
         HWND hwnd = nullptr;
-        const HRESULT hr = interop->get_WindowHandle(&hwnd);
-        interop->Release();
+        const HRESULT hr = rt::com_thunk::host_call_com<3, HRESULT>(interop, &hwnd);
+        rt::com_thunk::host_release(interop);
         if (FAILED(hr) || !hwnd) return DXGI_ERROR_INVALID_CALL;
         return create_swap_chain(device, hwnd, desc, restrict_to_output, out);
     }

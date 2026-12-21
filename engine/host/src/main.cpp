@@ -635,13 +635,67 @@ void seh_lookup_function_entry(gta6rt_guest_frame* f, void*) {
     f->rax = reinterpret_cast<uint64_t>(fn);
 }
 
+void seh_capture_context(gta6rt_guest_frame* f, void*) {
+    if (!f->rcx) return;
+    auto* ctx = reinterpret_cast<gta6rt_x64_context*>(f->rcx);
+    std::memset(ctx, 0, sizeof(*ctx));
+    if (gta6rt_isa_capture_guest_context(ctx) != GTA6RT_OK) {
+        ctx->rax = f->rax; ctx->rcx = f->rcx; ctx->rdx = f->rdx; ctx->rbx = f->rbx;
+        ctx->rsp = f->rsp; ctx->rbp = f->rbp; ctx->rsi = f->rsi; ctx->rdi = f->rdi;
+        ctx->r8 = f->r8;   ctx->r9 = f->r9;   ctx->r10 = f->r10; ctx->r11 = f->r11;
+        ctx->r12 = f->r12; ctx->r13 = f->r13; ctx->r14 = f->r14; ctx->r15 = f->r15;
+        ctx->rip = f->rip;
+    }
+}
+
+void seh_virtual_unwind(gta6rt_guest_frame* f, void*) {
+    uint64_t handler = 0;
+    void* handler_data = nullptr;
+    uint64_t establisher = 0;
+    uint64_t stack5 = 0, stack6 = 0, stack7 = 0;
+    if (f->rsp) {
+        std::memcpy(&stack5, reinterpret_cast<const void*>(f->rsp + 5 * 8), 8);
+        std::memcpy(&stack6, reinterpret_cast<const void*>(f->rsp + 6 * 8), 8);
+        std::memcpy(&stack7, reinterpret_cast<const void*>(f->rsp + 7 * 8), 8);
+    }
+    auto* ctx = reinterpret_cast<gta6rt_x64_context*>(stack5);
+    const auto* fn = reinterpret_cast<const gta6rt_runtime_function*>(f->r9);
+    if (ctx && fn) {
+        gta6rt_seh_virtual_unwind(static_cast<uint32_t>(f->rcx), f->rdx, f->r8, fn, ctx,
+                                  &handler_data, &establisher, &handler);
+    }
+    if (stack6) std::memcpy(reinterpret_cast<void*>(stack6), &handler_data, 8);
+    if (stack7) std::memcpy(reinterpret_cast<void*>(stack7), &establisher, 8);
+    f->rax = handler;
+}
+
+void seh_unhandled_filter(gta6rt_guest_frame* f, void*) {
+    (void)f;
+    f->rax = 0;  // EXCEPTION_CONTINUE_SEARCH
+}
+
+void seh_add_veh(gta6rt_guest_frame* f, void*) {
+    void* cookie = nullptr;
+    const auto st = gta6rt_seh_add_vectored_handler(static_cast<int>(f->rcx), f->rdx, &cookie);
+    f->rax = (st == GTA6RT_OK) ? reinterpret_cast<uint64_t>(cookie) : 0;
+}
+
+void seh_remove_veh(gta6rt_guest_frame* f, void*) {
+    f->rax = (gta6rt_seh_remove_vectored_handler(reinterpret_cast<void*>(f->rcx)) == GTA6RT_OK) ? 1 : 0;
+}
+
 unsigned register_seh_frame_exports() {
     const struct {
         const char* name;
         gta6rt_frame_handler fn;
     } rows[] = {{"RtlPcToFileHeader", &seh_pc_to_file_header},
                 {"SetUnhandledExceptionFilter", &seh_set_unhandled_filter},
-                {"RtlLookupFunctionEntry", &seh_lookup_function_entry}};
+                {"UnhandledExceptionFilter", &seh_unhandled_filter},
+                {"RtlLookupFunctionEntry", &seh_lookup_function_entry},
+                {"RtlCaptureContext", &seh_capture_context},
+                {"RtlVirtualUnwind", &seh_virtual_unwind},
+                {"AddVectoredExceptionHandler", &seh_add_veh},
+                {"RemoveVectoredExceptionHandler", &seh_remove_veh}};
     unsigned n = 0;
     for (const auto& r : rows) {
         rt::shims::Found f;
@@ -1340,6 +1394,7 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_METAL_ARCHIVE_DIR", archive_dir.c_str());
     ios_set_env("GTA6RT_METAL_DEFAULTS", "off");
     ios_set_env("GTA6RT_METAL_FOOTPRINT_CAP_MB", "2400");
+    ios_set_env("GTA6RT_METAL_TABLE_GENERATIONS", "2");
     ios_set_env("GTA6RT_METAL_MACHINE_GUARD_MB", "0");
     ios_set_env("GTA6RT_FEX_TSO", "0");
     ios_set_env("GTA6RT_SOURCE_ROOT", package_dir);

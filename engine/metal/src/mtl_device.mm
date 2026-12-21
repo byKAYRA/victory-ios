@@ -1089,13 +1089,12 @@ std::unique_ptr<gpu::Texture> MetalDevice::create_texture_view(gpu::Texture* tex
             if (base.pixelFormat != MTLPixelFormatDepth32Float_Stencil8 || !(base.usage & MTLTextureUsagePixelFormatView))
                 return fail("a stencil view needs a Depth32Float_Stencil8 texture made with pixel-format views");
         } else if (compressed) {
-            if (src.bc_decoded && nf.bc_decoded) {
-                static const std::pair<MTLPixelFormat, MTLPixelFormat> twins[] = {
-                    {MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA8Unorm_sRGB}};
-                bool twin = false;
-                for (const auto& [a, b] : twins)
-                    twin |= (base.pixelFormat == a && nf.pixel == b) || (base.pixelFormat == b && nf.pixel == a);
-                if (!twin) return fail("a block-compressed texture views only as its own format or its sRGB twin");
+            if (src.bc_decoded && !nf.bc_decoded) {
+                if (src.decoded_bytes != nf.decoded_bytes)
+                    return fail("a view of a decoded BC texture needs the decoded texel size");
+            } else if (src.bc_decoded && nf.bc_decoded) {
+                if (src.decoded_bytes != nf.decoded_bytes)
+                    return fail("a block-compressed texture views only as a compatible decoded format");
             } else {
                 static const std::pair<MTLPixelFormat, MTLPixelFormat> twins[] = {
                     {MTLPixelFormatBC1_RGBA, MTLPixelFormatBC1_RGBA_sRGB}, {MTLPixelFormatBC2_RGBA, MTLPixelFormatBC2_RGBA_sRGB},

@@ -406,6 +406,12 @@ inline void decode_bc6h_block(const std::uint8_t* blk, std::uint16_t out[16 * 4]
     int r[4]{}, g[4]{}, b[4]{};
     // Simplified safe extraction using direct DXGI BC6H bit packing.
     // Reserved mode values already zeroed above; extract base + deltas per mode.
+    // Spec-exact DXGI BC6H bit extraction (Microsoft D3D11 Functional Spec §19.5.3).
+    auto rev = [](std::uint32_t v, int bits) -> std::uint32_t {
+        std::uint32_t r = 0;
+        for (int i = 0; i < bits; ++i) r = (r << 1) | ((v >> i) & 1u);
+        return r;
+    };
     unsigned part = 0;
     unsigned idx_pos = 0;
     if (!two_sub) {
@@ -415,10 +421,18 @@ inline void decode_bc6h_block(const std::uint8_t* blk, std::uint16_t out[16 * 4]
         r[1] = static_cast<int>(get_bits(blk, 35, dr));
         g[1] = static_cast<int>(get_bits(blk, 45, dg));
         b[1] = static_cast<int>(get_bits(blk, 55, db));
-        if (ep_bits > 10) {
-            r[0] |= static_cast<int>(get_bits(blk, 35 + dr, ep_bits - 10)) << 10;
-            g[0] |= static_cast<int>(get_bits(blk, 45 + dg, ep_bits - 10)) << 10;
-            b[0] |= static_cast<int>(get_bits(blk, 55 + db, ep_bits - 10)) << 10;
+        if (mode == 11) {
+            r[0] |= static_cast<int>(get_bits(blk, 44, 1)) << 10;
+            g[0] |= static_cast<int>(get_bits(blk, 54, 1)) << 10;
+            b[0] |= static_cast<int>(get_bits(blk, 64, 1)) << 10;
+        } else if (mode == 12) {
+            r[0] |= static_cast<int>(rev(get_bits(blk, 43, 2), 2)) << 10;
+            g[0] |= static_cast<int>(rev(get_bits(blk, 53, 2), 2)) << 10;
+            b[0] |= static_cast<int>(rev(get_bits(blk, 63, 2), 2)) << 10;
+        } else if (mode == 13) {
+            r[0] |= static_cast<int>(rev(get_bits(blk, 39, 6), 6)) << 10;
+            g[0] |= static_cast<int>(rev(get_bits(blk, 49, 6), 6)) << 10;
+            b[0] |= static_cast<int>(rev(get_bits(blk, 59, 6), 6)) << 10;
         }
         idx_pos = 65;
     } else {
@@ -429,12 +443,115 @@ inline void decode_bc6h_block(const std::uint8_t* blk, std::uint16_t out[16 * 4]
         r[1] = static_cast<int>(get_bits(blk, 35, dr));
         g[1] = static_cast<int>(get_bits(blk, 45, dg));
         b[1] = static_cast<int>(get_bits(blk, 55, db));
-        r[2] = static_cast<int>(get_bits(blk, 65, dr));
-        g[2] = static_cast<int>(get_bits(blk, 40, dg));
-        b[2] = static_cast<int>(get_bits(blk, 50, db));
-        r[3] = static_cast<int>(get_bits(blk, 71, dr));
-        g[3] = static_cast<int>(get_bits(blk, 45 + dg, std::min(dg, 4)));
-        b[3] = static_cast<int>(get_bits(blk, 55 + db, std::min(db, 4)));
+        switch (mode) {
+        case 0:
+            g[2] = static_cast<int>(get_bits(blk, 41, 4) | (get_bits(blk, 2, 1) << 4));
+            b[2] = static_cast<int>(get_bits(blk, 51, 4) | (get_bits(blk, 3, 1) << 4));
+            b[3] = static_cast<int>(get_bits(blk, 61, 4) | (get_bits(blk, 4, 1) << 4));
+            r[2] = static_cast<int>(get_bits(blk, 65, 5));
+            r[3] = static_cast<int>(get_bits(blk, 71, 5));
+            g[3] = static_cast<int>(get_bits(blk, 40, 1) | (get_bits(blk, 50, 1) << 1) |
+                                    (get_bits(blk, 60, 1) << 2) | (get_bits(blk, 70, 1) << 3) | (get_bits(blk, 76, 1) << 4));
+            break;
+        case 1:
+            g[2] = static_cast<int>(get_bits(blk, 41, 4) | (get_bits(blk, 2, 1) << 4) | (get_bits(blk, 24, 1) << 5));
+            b[2] = static_cast<int>(get_bits(blk, 51, 4) | (get_bits(blk, 3, 1) << 4) | (get_bits(blk, 34, 1) << 5));
+            b[3] = static_cast<int>(get_bits(blk, 61, 4) | (get_bits(blk, 4, 1) << 4) | (get_bits(blk, 14, 1) << 5));
+            r[2] = static_cast<int>(get_bits(blk, 65, 6));
+            r[3] = static_cast<int>(get_bits(blk, 71, 6));
+            g[3] = static_cast<int>(get_bits(blk, 40, 1) | (get_bits(blk, 50, 1) << 1) | (get_bits(blk, 60, 1) << 2) |
+                                    (get_bits(blk, 70, 1) << 3) | (get_bits(blk, 33, 1) << 4) | (get_bits(blk, 23, 1) << 5));
+            break;
+        case 2:
+            r[0] |= static_cast<int>(get_bits(blk, 40, 1)) << 10;
+            g[0] |= static_cast<int>(get_bits(blk, 49, 1)) << 10;
+            b[0] |= static_cast<int>(get_bits(blk, 59, 1)) << 10;
+            g[2] = static_cast<int>(get_bits(blk, 41, 4));
+            b[2] = static_cast<int>(get_bits(blk, 51, 4));
+            b[3] = static_cast<int>(get_bits(blk, 61, 4));
+            r[2] = static_cast<int>(get_bits(blk, 65, 5));
+            r[3] = static_cast<int>(get_bits(blk, 71, 5));
+            g[3] = static_cast<int>(get_bits(blk, 50, 1) | (get_bits(blk, 60, 1) << 1) |
+                                    (get_bits(blk, 70, 1) << 2) | (get_bits(blk, 76, 1) << 3));
+            break;
+        case 3:
+            r[0] |= static_cast<int>(get_bits(blk, 39, 1)) << 10;
+            g[0] |= static_cast<int>(get_bits(blk, 50, 1)) << 10;
+            b[0] |= static_cast<int>(get_bits(blk, 59, 1)) << 10;
+            g[2] = static_cast<int>(get_bits(blk, 41, 4) | (get_bits(blk, 40, 1) << 4));
+            b[2] = static_cast<int>(get_bits(blk, 51, 4));
+            b[3] = static_cast<int>(get_bits(blk, 61, 4));
+            r[2] = static_cast<int>(get_bits(blk, 65, 4));
+            r[3] = static_cast<int>(get_bits(blk, 71, 4));
+            g[3] = static_cast<int>(get_bits(blk, 69, 1) | (get_bits(blk, 60, 1) << 1) | (get_bits(blk, 70, 1) << 2) |
+                                    (get_bits(blk, 76, 1) << 3) | (get_bits(blk, 75, 1) << 4));
+            break;
+        case 4:
+            r[0] |= static_cast<int>(get_bits(blk, 39, 1)) << 10;
+            g[0] |= static_cast<int>(get_bits(blk, 49, 1)) << 10;
+            b[0] |= static_cast<int>(get_bits(blk, 60, 1)) << 10;
+            g[2] = static_cast<int>(get_bits(blk, 41, 4));
+            b[2] = static_cast<int>(get_bits(blk, 51, 4) | (get_bits(blk, 50, 1) << 4));
+            b[3] = static_cast<int>(get_bits(blk, 61, 4) | (get_bits(blk, 40, 1) << 4));
+            r[2] = static_cast<int>(get_bits(blk, 65, 4));
+            r[3] = static_cast<int>(get_bits(blk, 71, 4));
+            g[3] = static_cast<int>(get_bits(blk, 69, 1) | (get_bits(blk, 70, 1) << 1) |
+                                    (get_bits(blk, 75, 1) << 2) | (get_bits(blk, 76, 1) << 3));
+            break;
+        case 5:
+            g[2] = static_cast<int>(get_bits(blk, 41, 4) | (get_bits(blk, 40, 1) << 4));
+            b[2] = static_cast<int>(get_bits(blk, 51, 4) | (get_bits(blk, 50, 1) << 4));
+            b[3] = static_cast<int>(get_bits(blk, 61, 4) | (get_bits(blk, 60, 1) << 4));
+            r[2] = static_cast<int>(get_bits(blk, 65, 5));
+            r[3] = static_cast<int>(get_bits(blk, 71, 5));
+            g[3] = static_cast<int>(get_bits(blk, 14, 1) | (get_bits(blk, 24, 1) << 1) | (get_bits(blk, 34, 1) << 2) |
+                                    (get_bits(blk, 70, 1) << 3) | (get_bits(blk, 76, 1) << 4));
+            break;
+        case 6:
+            g[2] = static_cast<int>(get_bits(blk, 41, 4) | (get_bits(blk, 23, 1) << 4));
+            b[2] = static_cast<int>(get_bits(blk, 51, 4) | (get_bits(blk, 33, 1) << 4));
+            b[3] = static_cast<int>(get_bits(blk, 61, 4) | (get_bits(blk, 13, 1) << 4));
+            r[2] = static_cast<int>(get_bits(blk, 65, 6));
+            r[3] = static_cast<int>(get_bits(blk, 71, 6));
+            g[3] = static_cast<int>(get_bits(blk, 14, 1) | (get_bits(blk, 24, 1) << 1) | (get_bits(blk, 34, 1) << 2) |
+                                    (get_bits(blk, 50, 1) << 3) | (get_bits(blk, 60, 1) << 4));
+            break;
+        case 7:
+            g[2] = static_cast<int>(get_bits(blk, 41, 4) | (get_bits(blk, 23, 1) << 4) | (get_bits(blk, 40, 1) << 5));
+            b[2] = static_cast<int>(get_bits(blk, 51, 4) | (get_bits(blk, 33, 1) << 4));
+            b[3] = static_cast<int>(get_bits(blk, 61, 4) | (get_bits(blk, 13, 1) << 4));
+            r[2] = static_cast<int>(get_bits(blk, 65, 5));
+            r[3] = static_cast<int>(get_bits(blk, 71, 5));
+            g[3] = static_cast<int>(get_bits(blk, 14, 1) | (get_bits(blk, 24, 1) << 1) | (get_bits(blk, 34, 1) << 2) |
+                                    (get_bits(blk, 70, 1) << 3) | (get_bits(blk, 60, 1) << 4) | (get_bits(blk, 76, 1) << 5));
+            break;
+        case 8:
+            g[2] = static_cast<int>(get_bits(blk, 41, 4) | (get_bits(blk, 23, 1) << 4));
+            b[2] = static_cast<int>(get_bits(blk, 51, 4) | (get_bits(blk, 33, 1) << 4) | (get_bits(blk, 50, 1) << 5));
+            b[3] = static_cast<int>(get_bits(blk, 61, 4) | (get_bits(blk, 13, 1) << 4) | (get_bits(blk, 40, 1) << 5));
+            r[2] = static_cast<int>(get_bits(blk, 65, 5));
+            r[3] = static_cast<int>(get_bits(blk, 71, 5));
+            g[3] = static_cast<int>(get_bits(blk, 14, 1) | (get_bits(blk, 24, 1) << 1) | (get_bits(blk, 34, 1) << 2) |
+                                    (get_bits(blk, 70, 1) << 3) | (get_bits(blk, 76, 1) << 4));
+            break;
+        case 9:
+            r[0] = static_cast<int>(get_bits(blk, 5, 6));
+            g[0] = static_cast<int>(get_bits(blk, 15, 6));
+            b[0] = static_cast<int>(get_bits(blk, 25, 6));
+            r[1] = static_cast<int>(get_bits(blk, 35, 6));
+            g[1] = static_cast<int>(get_bits(blk, 45, 6));
+            b[1] = static_cast<int>(get_bits(blk, 55, 6));
+            r[2] = static_cast<int>(get_bits(blk, 65, 6));
+            r[3] = static_cast<int>(get_bits(blk, 71, 6));
+            g[2] = static_cast<int>(get_bits(blk, 41, 4) | (get_bits(blk, 24, 1) << 4) | (get_bits(blk, 23, 1) << 5));
+            b[2] = static_cast<int>(get_bits(blk, 51, 4) | (get_bits(blk, 34, 1) << 4) | (get_bits(blk, 33, 1) << 5));
+            b[3] = static_cast<int>(get_bits(blk, 61, 4) | (get_bits(blk, 14, 1) << 4) | (get_bits(blk, 13, 1) << 5));
+            g[3] = static_cast<int>(get_bits(blk, 11, 1) | (get_bits(blk, 12, 1) << 1) | (get_bits(blk, 21, 1) << 2) |
+                                    (get_bits(blk, 22, 1) << 3) | (get_bits(blk, 31, 1) << 4) | (get_bits(blk, 32, 1) << 5));
+            break;
+        default:
+            break;
+        }
         idx_pos = 82;
     }
     const int n_ep = two_sub ? 4 : 2;
@@ -518,12 +635,20 @@ std::uint32_t bc_decoded_bytes_per_pixel(std::uint32_t dxgi) {
 
 bool decode_bc_image(std::uint32_t dxgi, std::uint32_t width, std::uint32_t height,
                      const std::uint8_t* src, std::uint32_t src_row_pitch,
-                     std::uint8_t* dst, std::uint32_t dst_row_pitch) {
+                     std::uint8_t* dst, std::uint32_t dst_row_pitch,
+                     std::size_t src_size, std::size_t dst_size) {
     if (!src || !dst || !width || !height || !is_bc_dxgi_format(dxgi)) return false;
-    const std::uint32_t bw = (width + 3u) / 4u;
-    const std::uint32_t bh = (height + 3u) / 4u;
+    const std::uint64_t bw64 = (std::uint64_t(width) + 3u) / 4u;
+    const std::uint64_t bh64 = (std::uint64_t(height) + 3u) / 4u;
     const std::uint32_t block_bytes = (dxgi == 71 || dxgi == 72 || dxgi == 80 || dxgi == 81) ? 8u : 16u;
     const std::uint32_t bpp = bc_decoded_bytes_per_pixel(dxgi);
+    const std::uint64_t min_src_row = bw64 * block_bytes;
+    const std::uint64_t min_dst_row = std::uint64_t(width) * bpp;
+    if (src_row_pitch < min_src_row || dst_row_pitch < min_dst_row) return false;
+    if (src_size && (bh64 - 1u) * src_row_pitch + min_src_row > src_size) return false;
+    if (dst_size && (std::uint64_t(height) - 1u) * dst_row_pitch + min_dst_row > dst_size) return false;
+    const std::uint32_t bw = static_cast<std::uint32_t>(bw64);
+    const std::uint32_t bh = static_cast<std::uint32_t>(bh64);
 
     for (std::uint32_t by = 0; by < bh; ++by) {
         const std::uint8_t* row_src = src + std::size_t(by) * src_row_pitch;

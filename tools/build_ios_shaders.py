@@ -32,6 +32,12 @@ MENU_KW_RE = re.compile(
     r"Gamma|SRGB|Overlay|Fade|Hud|Menu|Quad|Rect|Composite|Copy)",
     re.I,
 )
+DROP_WORLD_RE = re.compile(
+    r"(RTShadow|Raytrac|clearcoat|indirect_light_probes|ScreenProbes|directionalshadows|vehicle_|weapon_|"
+    r"terrain|water_|foliage|vegetation|glass|hair|skin|ped_|cloud|volum)",
+    re.I,
+)
+MAX_MENU_MSL_BYTES = 2 * 1024 * 1024
 TIGHT_KW_RE = re.compile(
     r"(Blit|Bink|Movie|Video|YUV|ImGui|Font|Splash|Scaleform|Cursor|Logo|Present|Tonemap|FullScreen|Clear)",
     re.I,
@@ -43,9 +49,9 @@ def select_names(dxbc_dir: Path, profile: str) -> list[str]:
     if profile == "all":
         return names
     if profile == "menu":
-        return [n for n in names if UI_RE.match(n) or TIGHT_KW_RE.search(n)]
+        return [n for n in names if (UI_RE.match(n) or TIGHT_KW_RE.search(n)) and not DROP_WORLD_RE.search(n)]
     if profile == "expanded":
-        return [n for n in names if UI_RE.match(n) or MENU_KW_RE.search(n)]
+        return [n for n in names if (UI_RE.match(n) or MENU_KW_RE.search(n)) and not DROP_WORLD_RE.search(n)]
     raise ValueError(f"unknown profile: {profile}")
 
 
@@ -139,6 +145,23 @@ def _init_cross_worker(shaderc_tools: str, spirv_cross: str, cas_dir: str, tmp_r
     _WORKER_CFG["tmp"] = my_tmp
 
 
+def _publish_cas(tmp_path: Path, dst_path: Path) -> None:
+    try:
+        if dst_path.exists() and dst_path.stat().st_size > 0:
+            return
+        try:
+            os.replace(tmp_path, dst_path)
+        except OSError:
+            if not (dst_path.exists() and dst_path.stat().st_size > 0):
+                raise
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
 def _convert_one(item: tuple[str, str, str]) -> dict:
     name, spv_path, stage = item
     import spv
@@ -199,16 +222,16 @@ def _convert_one(item: tuple[str, str, str]) -> dict:
         plan = S.msl_plan(msl)
         if not plan.get("entry"):
             return {"name": name, "stage": stage, "status": "no_entry", "error": "main0 entry not found"}
-        # Atomic publish with PID-scoped temp name so concurrent duplicate keys never collide
+        # Atomic publish with PID-scoped temp name + Windows race-safe content-addressed replace
         pid = os.getpid()
         part = msl_dst.with_name(f"{key}.{pid}.msl.tmp")
         part.write_text(msl, encoding="utf-8", newline="\n")
-        os.replace(part, msl_dst)
+        _publish_cas(part, msl_dst)
         # Drop large main0_in string before saving compact cached plan
         compact_plan = {k: v for k, v in plan.items() if k != "features"}
         plan_part = plan_dst.with_name(f"{key}.{pid}.plan.tmp")
         plan_part.write_text(json.dumps(compact_plan), encoding="utf-8")
-        os.replace(plan_part, plan_dst)
+        _publish_cas(plan_part, plan_dst)
         for p in (tmp_spv, tmp_msl):
             try:
                 os.remove(p)
@@ -347,18 +370,29 @@ def main() -> int:
     env["PATH"] = f"{spirv_bin}{os.pathsep}{env.get('PATH', '')}"
     env["PYTHONUTF8"] = "1"
 
-    # Stage 1: link selected carved DXBCs into work/main_dxbc
+    # Stage 1: link selected carved DXBCs + filtered carve index.json into work/main_dxbc
     main_dxbc = work_dir / "main_dxbc"
     if main_dxbc.exists():
         shutil.rmtree(main_dxbc)
     main_dxbc.mkdir(parents=True)
     selected = select_names(args.dxbc_dir, args.profile)
+    selected_set = set(selected)
     print(f"[shaders] profile={args.profile}: selected {len(selected)} shaders from {args.dxbc_dir}", flush=True)
     for name in selected:
         copy_or_link(args.dxbc_dir / f"{name}.dxbc", main_dxbc / f"{name}.dxbc")
+    src_carve_index = args.dxbc_dir / "index.json"
+    carve_index_args: list[str] = []
+    if src_carve_index.is_file():
+        all_rows = json.loads(src_carve_index.read_text(encoding="utf-8"))
+        if isinstance(all_rows, list):
+            filtered = [r for r in all_rows if Path(r.get("file", "")).stem in selected_set or r.get("name") in selected_set]
+            out_idx = main_dxbc / "index.json"
+            out_idx.write_text(json.dumps(filtered), encoding="utf-8")
+            carve_index_args = ["--carve-index", str(out_idx)]
+            print(f"[shaders] filtered carve index.json: {len(filtered)} rows", flush=True)
 
     # Stage 2: unpack + pure-Python disassemble + translate to SPIR-V
-    run_step([sys.executable, "-I", str(tools / "fssm_unpack.py"), str(main_dxbc)], env, "fssm_unpack (main)")
+    run_step([sys.executable, "-I", str(tools / "fssm_unpack.py"), str(main_dxbc), *carve_index_args], env, "fssm_unpack (main)")
     run_step(
         [
             sys.executable,

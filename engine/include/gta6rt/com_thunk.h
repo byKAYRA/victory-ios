@@ -230,4 +230,18 @@ inline Ret host_call_com(void* obj, Args... args) {
     return reinterpret_cast<Fn>(const_cast<void*>(fn_ptr))(obj, args...);
 }
 
+// Host-safe IUnknown helpers (work identically on raw objects and objects patched with FEXCore thunks).
+template <typename Obj, typename Riid>
+inline long host_qi(Obj* obj, const Riid& riid, void** out) {
+    return obj ? host_call_com<0, long>(static_cast<void*>(obj), &riid, out) : static_cast<long>(0x80004003L);
+}
+template <typename Obj>
+inline unsigned long host_add_ref(Obj* obj) {
+    return obj ? host_call_com<1, unsigned long>(static_cast<void*>(obj)) : 0ul;
+}
+template <typename Obj>
+inline unsigned long host_release(Obj* obj) {
+    return obj ? host_call_com<2, unsigned long>(static_cast<void*>(obj)) : 0ul;
+}
+
 }  // namespace rt::com_thunk

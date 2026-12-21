@@ -1,3 +1,4 @@
+#include <gta6rt/com_thunk.h>
 // port/d3d12_metal: copy of d3d12_vulkan/shims/d3d12_vulkan_device.cpp (ORIGIN.md) with the Vulkan objects replaced
 // by gta6rt::gpu (port/metal): the ID3D12Device (PC ABI) the Xbox-ABI device proxy (d3d12_xs_device.cpp) forwards to.
 // VkFormat values remain as the identifiers the GFX10 descriptor encoders and footprint tables key on (no Vulkan API
@@ -8688,6 +8689,8 @@ class Resource final
     : public Child<Resource, ID3D12ResourceStubs, ID3D12Object, ID3D12DeviceChild, ID3D12Pageable, ID3D12Resource> {
 public:
     static constexpr GUID kTag = rt::d3d12_xs::kVulkanResourceTag;
+    static constexpr size_t kGuestVtableSlots = 15;
+    static constexpr const char* kGuestVtableLabel = "ID3D12Resource";
 
     Resource(DeviceState& device, const D3D12_RESOURCE_DESC& desc, const D3D12_HEAP_PROPERTIES& heap,
              D3D12_HEAP_FLAGS heap_flags)
@@ -8736,7 +8739,7 @@ public:
                 depth_storage_images.erase(this);
                 --depth_storage_count;
             }
-            storage_->Release();
+            rt::com_thunk::host_release(storage_);
         }
         if (indexed_bda_) device_.backing(indexed_bda_, desc_.Width, id(), false);
         if (aliased_) leonida::title_va_aliases().remove(va_, title_alias_);
@@ -9992,7 +9995,7 @@ Resource::UavPlanes::~UavPlanes() {
         depth_uav::count.fetch_sub(1, std::memory_order_relaxed);
     }
     for (Resource* p : plane)
-        if (p) p->Release();
+        if (p) rt::com_thunk::host_release(p);
 }
 
 void Resource::note_uav_plane(UINT plane, DXGI_FORMAT format) {
@@ -10036,7 +10039,7 @@ void Resource::note_uav_plane(UINT plane, DXGI_FORMAT format) {
     if (fits) {
         p = new Resource(device_, pd, D3D12_HEAP_PROPERTIES{D3D12_HEAP_TYPE_DEFAULT}, D3D12_HEAP_FLAG_NONE);
         if (FAILED(p->create_uav_plane(plane_format)) || !p->ensure_plane_thunk(p)) {
-            p->Release();
+            rt::com_thunk::host_release(p);
             p = nullptr;
         }
     }
@@ -10290,7 +10293,7 @@ bool DeviceState::publish_mapped_textures() {
         for(auto* r:mapped_textures) if(r->try_add_ref()) pending.push_back(r);
     }
     bool ok=true;
-    for(auto* r:pending) { if(!r->publish_cpu_writes()) ok=false; r->Release(); }
+    for(auto* r:pending) { if(!r->publish_cpu_writes()) ok=false; rt::com_thunk::host_release(r); }
     return ok;
 }
 bool DeviceState::materialize_sample(const leonida::DescriptorKey&) { return true; }
@@ -10301,6 +10304,8 @@ class Heap final
 public:
     // {5d20c7a4-8e13-4b6d-9f27-3a1c94e0b7d8}
     static constexpr GUID kTag{0x5d20c7a4, 0x8e13, 0x4b6d, {0x9f, 0x27, 0x3a, 0x1c, 0x94, 0xe0, 0xb7, 0xd8}};
+    static constexpr size_t kGuestVtableSlots = 9;
+    static constexpr const char* kGuestVtableLabel = "ID3D12Heap";
 
     // A heap (section 3.3): a range of the GPU address arena, as large as the game asked for, so a placed buffer can
     // name any 64 KiB-aligned offset in it. Textures placed in it get their own Metal texture; the offset is their key.
@@ -10409,6 +10414,8 @@ class RootSignature final
 public:
     // {3e9b4a61-2d7c-4f18-b5a0-c71e8d92f036}
     static constexpr GUID kTag{0x3e9b4a61, 0x2d7c, 0x4f18, {0xb5, 0xa0, 0xc7, 0x1e, 0x8d, 0x92, 0xf0, 0x36}};
+    static constexpr size_t kGuestVtableSlots = 8;
+    static constexpr const char* kGuestVtableLabel = "ID3D12RootSignature";
     RootSignature(RootArgumentLayout layout, std::string content)
         : layout_(std::move(layout)), content_(std::move(content)) {}
     const RootArgumentLayout& layout() const { return layout_; }
@@ -10810,6 +10817,8 @@ class PipelineState final
 public:
     // {8d2f6c14-b0e7-4a93-9c58-1f4a7e3b6d20}
     static constexpr GUID kTag{0x8d2f6c14, 0xb0e7, 0x4a93, {0x9c, 0x58, 0x1f, 0x4a, 0x7e, 0x3b, 0x6d, 0x20}};
+    static constexpr size_t kGuestVtableSlots = 12;
+    static constexpr const char* kGuestVtableLabel = "ID3D12PipelineState";
     explicit PipelineState(DeviceState& device) : device_(device) {
         ++live_pipeline_state_count;
         if (demand_release_s() > 0) {
@@ -10887,6 +10896,7 @@ public:
         if (native_owner_) return native_owner_->GetCachedBlob(blob);
         if (!blob) return S_OK;
         *blob = new CachedBlob(leonida::cached_pso::encode(device_.pso_identity, cache_key_));
+        rt::com_thunk::patch_object_vtable(*blob, 5, "ID3DBlob");
         return S_OK;
     }
 
@@ -10911,6 +10921,7 @@ public:
         if (a || b) log_once("console pipeline slot 11 with unexpected arguments; first", int(a ? a : b));
         if (!out) return E_POINTER;
         *out = static_cast<ID3DBlob*>(new CachedBlob(std::vector<std::uint8_t>(4, 0)));
+        rt::com_thunk::patch_object_vtable(*out, 5, "ID3DBlob");
         return S_OK;
     }
 
@@ -11812,6 +11823,8 @@ class PipelineLibrary final
 public:
     // {6e2a9d41-7b5f-4c83-8e14-2a9d6f3c5b10}
     static constexpr GUID kTag{0x6e2a9d41, 0x7b5f, 0x4c83, {0x8e, 0x14, 0x2a, 0x9d, 0x6f, 0x3c, 0x5b, 0x10}};
+    static constexpr size_t kGuestVtableSlots = 14;
+    static constexpr const char* kGuestVtableLabel = "ID3D12PipelineLibrary1";
 
     struct Header {
         std::uint32_t magic;
@@ -11825,7 +11838,7 @@ public:
     ~PipelineLibrary() override {
         std::lock_guard lock(mutex_);
         for (auto& [name, pso] : entries_)
-            if (pso) pso->Release();
+            if (pso) rt::com_thunk::host_release(pso);
         entries_.clear();
     }
 
@@ -11845,7 +11858,7 @@ public:
         std::lock_guard lock(mutex_);
         auto [it, inserted] = entries_.emplace(name, pipeline);
         if (!inserted) return E_INVALIDARG;
-        pipeline->AddRef();
+        rt::com_thunk::host_add_ref(pipeline);
         return S_OK;
     }
 
@@ -11892,7 +11905,9 @@ private:
         if (!ps) return E_INVALIDARG;
         if (require_compute && !ps->compute()) return E_INVALIDARG;
         if (require_graphics && !ps->graphics()) return E_INVALIDARG;
-        return it->second->QueryInterface(riid, out);
+        const HRESULT hr = rt::com_thunk::host_qi(it->second, riid, out);
+        if (SUCCEEDED(hr) && out && *out) rt::com_thunk::patch_object_vtable(*out, PipelineState::kGuestVtableSlots, PipelineState::kGuestVtableLabel);
+        return hr;
     }
 
     std::mutex mutex_;
@@ -12141,6 +12156,8 @@ class ShaderCacheSession final
 public:
     // {9a4f1b2c-8d6e-43a7-b152-7e3c9f0d4a81}
     static constexpr GUID kTag{0x9a4f1b2c, 0x8d6e, 0x43a7, {0xb1, 0x52, 0x7e, 0x3c, 0x9f, 0x0d, 0x4a, 0x81}};
+    static constexpr size_t kGuestVtableSlots = 12;
+    static constexpr const char* kGuestVtableLabel = "ID3D12ShaderCacheSession";
 
     ShaderCacheSession(const D3D12_SHADER_CACHE_SESSION_DESC& desc, const ShaderCacheKey& key,
                        ShaderCacheRegistry& registry, std::shared_ptr<ShaderCacheStore> store)
@@ -13306,6 +13323,8 @@ class QueryHeap final
 public:
     // {6e2b9a41-d83c-4f17-b5e9-0a7c3d1f8b62}
     static constexpr GUID kTag{0x6e2b9a41, 0xd83c, 0x4f17, {0xb5, 0xe9, 0x0a, 0x7c, 0x3d, 0x1f, 0x8b, 0x62}};
+    static constexpr size_t kGuestVtableSlots = 8;
+    static constexpr const char* kGuestVtableLabel = "ID3D12QueryHeap";
 
     explicit QueryHeap(DeviceState& device) : device_(device) {}
     ~QueryHeap() override {
@@ -15570,7 +15589,7 @@ public:
         auto* pipeline=new PipelineState(state_);
         pipeline->attach_device(identity());
         pipeline->set_cache_key(stream.has_cs?pipeline_key(stream.compute):pipeline_key(stream.graphics));
-        if(!rt::d3d12_xs::attach_pso_record(pipeline,std::move(record))){pipeline->Release();return E_OUTOFMEMORY;}
+        if(!rt::d3d12_xs::attach_pso_record(pipeline,std::move(record))){rt::com_thunk::host_release(pipeline);return E_OUTOFMEMORY;}
         pipeline->set_pending_stream(stream.has_cs);
         return hand_out(pipeline,iid,out);
     }
@@ -15604,8 +15623,8 @@ public:
             if (FAILED(hr)) return hr;
             if (!raw) return E_FAIL;
             auto* owner = PipelineState::from<PipelineState>(raw);
-            if (!owner) { raw->Release(); return E_NOINTERFACE; }
-            compiled = std::shared_ptr<PipelineState>(owner, [](PipelineState* p) { p->Release(); });
+            if (!owner) { rt::com_thunk::host_release(raw); return E_NOINTERFACE; }
+            compiled = std::shared_ptr<PipelineState>(owner, [](PipelineState* p) { rt::com_thunk::host_release(p); });
             std::lock_guard lock(native_pipeline_mutex_);
             if (native_pipelines_.size() >= 16384) native_pipelines_.clear();
             auto& cached = native_pipelines_[key];
@@ -15616,7 +15635,7 @@ public:
         auto* view = new PipelineState(state_);
         view->attach_device(identity());
         if(!rt::d3d12_xs::share_pso_record(compiled.get(),view)) {
-            view->Release();
+            rt::com_thunk::host_release(view);
             return E_OUTOFMEMORY;
         }
         view->share_native_graphics(std::move(compiled));
@@ -15631,7 +15650,7 @@ public:
         auto* heap = new DescriptorHeap(state_, *desc, console_address, console_size);
         heap->attach_device(identity());
         if (!heap->ok()) {
-            heap->Release();
+            rt::com_thunk::host_release(heap);
             return E_OUTOFMEMORY;
         }
         return hand_out(heap, riid, out);
@@ -16268,7 +16287,7 @@ public:
         inside.reset();
         lock.unlock();
         state_.drain_titles_gone();
-        for (Resource* r : release) r->Release();
+        for (Resource* r : release) rt::com_thunk::host_release(r);
     }
 
 private:
@@ -16610,7 +16629,7 @@ private:
                         t.stale = false;
                         if (t.resource->staged_title() && !t.unbound_bytes) {
                             r = t.resource;
-                            r->AddRef();
+                            rt::com_thunk::host_add_ref(r);
                             layout = t.layout;
                             cpu = t.cpu;
                             fills = t.fills;
@@ -16623,7 +16642,7 @@ private:
             }
             if (r) {
                 filled = fill_unlocked(address, *r, layout, cpu, fills, every_byte, f);
-                r->Release();
+                rt::com_thunk::host_release(r);
             }
             std::size_t left = 0;
             {
@@ -17050,12 +17069,12 @@ private:
                                             __uuidof(ID3D12Resource), &made, std::nullopt, origin);
         Resource* r = SUCCEEDED(hr) && made ? Resource::from<Resource>(static_cast<ID3D12Resource*>(made)) : nullptr;
         if (!r) {
-            if (made) static_cast<IUnknown*>(made)->Release();
+            if (made) rt::com_thunk::host_release(static_cast<IUnknown*>(made));
             log_once("an image for a slot-70 texture view could not be made; HRESULT", int(hr));
             return refuse_title_view("image not created", d, address), nullptr;
         }
         if (!title_layout_fits(entry->layout, d, *r, why)) {
-            r->Release();
+            rt::com_thunk::host_release(r);
             return refuse_title_view(why, d, address), nullptr;
         }
         r->place_at_title_address(reinterpret_cast<void*>(static_cast<std::uintptr_t>(address)), twin != nullptr);
@@ -18791,7 +18810,7 @@ public:
         }
         if (placed) {
             CreateShaderResourceView(placed, &view, destination);
-            placed->Release();
+            rt::com_thunk::host_release(placed);
             return true;
         }
         // Raw sampled surfaces have no COM owner. Only consume the full span of a retained title allocation
@@ -19092,11 +19111,11 @@ public:
         if (FAILED(hr)) return d3d12_trace::result(method, hr);
         ID3D12GraphicsCommandList* list = nullptr;
         hr = create_command_list(type, allocator, IID_PPV_ARGS(&list), identity());
-        allocator->Release();
+        rt::com_thunk::host_release(allocator);
         if (FAILED(hr)) return d3d12_trace::result(method, hr);
         list->Close();
-        hr = list->QueryInterface(riid, out);
-        list->Release();
+        hr = rt::com_thunk::host_qi(list, riid, out);
+        rt::com_thunk::host_release(list);
         return d3d12_trace::result(method, hr);
     }
 
@@ -19249,7 +19268,7 @@ public:
         auto* heap = new DescriptorHeap(state_, *desc);
         heap->attach_device(identity());
         if (!heap->ok()) {
-            heap->Release();
+            rt::com_thunk::host_release(heap);
             return d3d12_trace::result(method, E_OUTOFMEMORY);
         }
         return d3d12_trace::result(method, hand_out(heap, riid, out));
@@ -19268,7 +19287,7 @@ public:
         auto* heap = new QueryHeap(state_);
         heap->attach_device(identity());
         if (const HRESULT hr = heap->create(*desc); FAILED(hr)) {
-            heap->Release();
+            rt::com_thunk::host_release(heap);
             return hr;
         }
         return hand_out(heap, riid, out);
@@ -19382,7 +19401,7 @@ public:
         pipeline->attach_device(identity());
         pipeline->set_cache_key(std::move(key));
         if (const HRESULT hr = pipeline->create_compute(*desc); FAILED(hr)) {
-            pipeline->Release();
+            rt::com_thunk::host_release(pipeline);
             return hr;
         }
         return hand_out(pipeline, riid, out);
@@ -19410,7 +19429,7 @@ public:
         pipeline->attach_device(identity());
         pipeline->set_cache_key(std::move(key));
         if (const HRESULT hr = pipeline->create_graphics(*desc); FAILED(hr)) {
-            pipeline->Release();
+            rt::com_thunk::host_release(pipeline);
             return hr;
         }
         return hand_out(pipeline, riid, out);
@@ -19540,7 +19559,7 @@ public:
                                          : pipeline->create_graphics(stream.graphics, &stream.ms, &stream.as,
                                                                      stream.back_masks ? &stream.back_stencil : nullptr);
         if (FAILED(hr)) {
-            pipeline->Release();
+            rt::com_thunk::host_release(pipeline);
             return finish(hr);
         }
         const HRESULT result = hand_out(pipeline, riid, out);
@@ -19565,7 +19584,7 @@ public:
             rd = const_cast<Resource*>(r)->GetDesc();
         } else if (resource && state_.context->has_resource(resource_id(resource))) {
             rid = resource_id(resource);
-            rd = resource->GetDesc();
+            rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(resource, &rd);
         }
         if (rid) {
             view = {rid, 0, 0, rd.DepthOrArraySize};
@@ -19981,7 +20000,7 @@ public:
                 log_once("shader-resource view dimension not supported for buffer:", desc->ViewDimension);
                 return;
             }
-            write_buffer_srv(const_cast<Resource*>(r)->GetGPUVirtualAddress(), r->desc().Width, desc, destination);
+            write_buffer_srv(rt::com_thunk::host_call_com<11, UINT64>(const_cast<Resource*>(r)), r->desc().Width, desc, destination);
             return;
         }
         TextureView view{};
@@ -20111,8 +20130,8 @@ public:
                 return;
             }
         }
-        const UINT64 va = resource->GetGPUVirtualAddress();
-        const UINT64 counter_va = counter ? counter->GetGPUVirtualAddress() : 0;
+        const UINT64 va = rt::com_thunk::host_call_com<11, UINT64>(resource);
+        const UINT64 counter_va = counter ? rt::com_thunk::host_call_com<11, UINT64>(counter) : 0;
         if (!va || (counter && !counter_va)) return;
         write_buffer_uav_at(va, rd.Width, desc, counter ? counter_va + desc->Buffer.CounterOffsetInBytes : 0,
                             destination);
@@ -20821,8 +20840,8 @@ public:
             if (SUCCEEDED(hr) && out && *out) {
                 // The interface handed out is the Resource itself (hand_out); ask it back and tell it its address.
                 ID3D12Resource* made = nullptr;
-                if (SUCCEEDED(static_cast<IUnknown*>(*out)->QueryInterface(__uuidof(ID3D12Resource),
-                                                                         reinterpret_cast<void**>(&made))) && made) {
+                if (SUCCEEDED(rt::com_thunk::host_qi(static_cast<IUnknown*>(*out), __uuidof(ID3D12Resource),
+                                                                     reinterpret_cast<void**>(&made))) && made) {
                     if (auto* texture = Resource::from<Resource>(made)) {
                         static const bool distinct = [] {
                             const char* v = std::getenv("LEONIDA_PLACED_IMAGE_KEYS");
@@ -20832,7 +20851,7 @@ public:
                         register_title_texture(texture, reinterpret_cast<std::uint64_t>(address));
                         texture->set_title_address(reinterpret_cast<D3D12_GPU_VIRTUAL_ADDRESS>(address));
                     }
-                    made->Release();
+                    rt::com_thunk::host_release(made);
                 }
             }
             if (FAILED(hr)) {
@@ -20857,7 +20876,7 @@ public:
         resource->attach_device(identity());
         const HRESULT hr = resource->create_host_buffer(address);
         if (hr == E_INVALIDARG) {
-            resource->Release();
+            rt::com_thunk::host_release(resource);
             return d3d12_trace::result(method, hr);
         }
         if (FAILED(hr)) {
@@ -20866,7 +20885,7 @@ public:
             // VK_EXT_external_memory_host has no import at all; write-combined and uncommitted pages are not tried,
             // and some drivers stop importing after a budget (create_shadow_buffer). The title then gets a shadow
             // buffer at its VA, brought up to date from its pages before every submission.
-            resource->Release();
+            rt::com_thunk::host_release(resource);
             resource = new Resource(state_, desc, heap, D3D12_HEAP_FLAG_NONE);
             resource->attach_device(identity());
             const HRESULT shadow = resource->create_shadow_buffer(address);
@@ -20879,7 +20898,7 @@ public:
             // No memory for the shadow either: the boot goes on with an ordinary DEFAULT buffer of the same
             // description, as #6915's stand-in did. The title gets a resource, but neither its VA nor its writes at
             // `address` reach it.
-            resource->Release();
+            rt::com_thunk::host_release(resource);
             log_once("a title-placed buffer (device slot 133) could neither import its pages nor get a shadow, so it "
                      "is an ordinary buffer the title's writes do not reach; HRESULT",
                      int(shadow));
@@ -20925,11 +20944,11 @@ public:
         heap->attach_device(identity());
         if (!heap->reserved()) {
             log_once("GPU address arena full (raise LEONIDA_ARENA_MB); heap size in KiB:", int(desc->SizeInBytes / 1024));
-            heap->Release();
+            rt::com_thunk::host_release(heap);
             return E_OUTOFMEMORY;
         }
         if (!out) {
-            heap->Release();
+            rt::com_thunk::host_release(heap);
             return S_FALSE;
         }
         return hand_out(heap, riid, out);
@@ -21101,7 +21120,7 @@ public:
             hr = E_NOTIMPL;
         }
         if (FAILED(hr)) {
-            resource->Release();
+            rt::com_thunk::host_release(resource);
             return d3d12_trace::result(method, hr);
         }
         return d3d12_trace::result(method, hand_out(resource, riid, out));
@@ -22369,9 +22388,10 @@ private:
                 initial_uav ? state : D3D12_RESOURCE_STATE_COMMON, nullptr, 0, nullptr, IID_PPV_ARGS(&colour));
             if (SUCCEEDED(hr)) {
                 Resource::from<Resource>(depth)->adopt_depth_storage(Resource::from<Resource>(colour));
-                hr = out ? depth->QueryInterface(riid, out) : S_FALSE;
+                hr = out ? rt::com_thunk::host_qi(depth, riid, out) : S_FALSE;
+                if (SUCCEEDED(hr) && out && *out) rt::com_thunk::patch_object_vtable(*out, Resource::kGuestVtableSlots, Resource::kGuestVtableLabel);
             }
-            depth->Release();
+            rt::com_thunk::host_release(depth);
             return finish(hr);
         }
         if (const char* why = committed_resource_refusal(*heap, heap_flags, *desc, state, clear,
@@ -22458,11 +22478,11 @@ private:
             }
         }
         if (FAILED(hr)) {
-            resource->Release();
+            rt::com_thunk::host_release(resource);
             return hr;
         }
         if (!out) {  // a capability check: D3D12 allows a null output
-            resource->Release();
+            rt::com_thunk::host_release(resource);
             return S_FALSE;
         }
         return hand_out(resource, riid, out);
@@ -22524,7 +22544,7 @@ private:
             sparse->attach_device(identity());
             hr = sparse->create_sparse_buffer();
             if (FAILED(hr)) {
-                sparse->Release();
+                rt::com_thunk::host_release(sparse);
                 return d3d12_trace::result(method, hr);
             }
             resource = sparse;
@@ -22538,7 +22558,7 @@ private:
             hr = sparse->create_sparse_image();
             if (SUCCEEDED(hr)) resource = sparse;
             else {
-                sparse->Release();
+                rt::com_thunk::host_release(sparse);
                 if (hr != E_NOTIMPL) return d3d12_trace::result(method, hr);
             }
         }
@@ -22548,8 +22568,9 @@ private:
         }
         if (FAILED(hr)) return d3d12_trace::result(method, hr);
         Resource::from<Resource>(resource)->make_reserved(desc->Layout);
-        hr = resource->QueryInterface(riid, out);
-        resource->Release();
+        hr = rt::com_thunk::host_qi(resource, riid, out);
+        if (SUCCEEDED(hr) && out && *out) rt::com_thunk::patch_object_vtable(*out, Resource::kGuestVtableSlots, Resource::kGuestVtableLabel);
+        rt::com_thunk::host_release(resource);
         return d3d12_trace::result(method, hr);
     }
 
@@ -22868,11 +22889,11 @@ void set_device_outer(ID3D12Device* device, IUnknown* outer) {
         HRESULT hr = create_dxgi_factory(real, __uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory));
         if (FAILED(hr)) return hr;
         IDXGIAdapter* adapter = nullptr;
-        hr = factory->EnumAdapters(0, &adapter);
-        factory->Release();
+        hr = rt::com_thunk::host_call_com<7, HRESULT>(factory, UINT(0), &adapter);
+        rt::com_thunk::host_release(factory);
         if (FAILED(hr)) return hr;
-        hr = adapter->QueryInterface(riid, out);
-        adapter->Release();
+        hr = rt::com_thunk::host_qi(adapter, riid, out);
+        rt::com_thunk::host_release(adapter);
         return hr;
     });
 }
@@ -23023,7 +23044,8 @@ bool color_resolve_format_matches(DXGI_FORMAT format, ID3D12Resource* dst, ID3D1
     if (requested.typeless || requested.rgb96 || requested.aspects != VK_IMAGE_ASPECT_COLOR_BIT) return false;
     if (DeviceState::numeric_class(requested.format) != 0) return false;
     const auto matches = [&](ID3D12Resource* resource) {
-        const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+        D3D12_RESOURCE_DESC desc{};
+        rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(resource, &desc);
         return vulkan_format(desc.Format, desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL).format ==
                requested.format;
     };
@@ -23104,12 +23126,12 @@ std::uint32_t bindless_hash_lookup(ID3D12Device* device, const std::uint32_t (&k
 
 WindowPresenter::WindowPresenter(IUnknown* device, std::unique_ptr<leonida::MetalPresenter> presenter)
     : device_(device), presenter_(std::move(presenter)) {
-    if (device_) device_->AddRef();
+    if (device_) rt::com_thunk::host_add_ref(device_);
 }
 
 WindowPresenter::~WindowPresenter() {
     presenter_.reset();
-    if (device_) device_->Release();
+    if (device_) rt::com_thunk::host_release(device_);
 }
 
 HRESULT WindowPresenter::present(ID3D12Resource* back_buffer, UINT sync_interval, const D3D12_RECT* src_rect, bool) {
@@ -23222,7 +23244,7 @@ HRESULT create_vulkan_device_standalone(REFIID riid, void** out, QueueTestSettin
     }
     auto* device = new Device(std::move(gpu));
     if (!device->ok()) {
-        device->Release();
+        rt::com_thunk::host_release(device);
         return E_FAIL;
     }
     return hand_out(device, riid, out);

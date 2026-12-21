@@ -57,6 +57,7 @@ bool Catalog::load(const std::string &path, std::string *error) {
     size_t lineno = 0;
     while (std::getline(f, line)) {
         lineno++;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
         if (line[0] == '#' && line.find('\t') == std::string::npos) {
             auto p = line.find("root=");

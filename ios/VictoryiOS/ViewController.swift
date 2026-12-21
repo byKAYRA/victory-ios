@@ -149,6 +149,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         let path: String
         let size: UInt64
         let orig_size: UInt64?
+        let hdr_hex: String?
     }
 
     private static let urlSegmentAllowed: CharacterSet = {
@@ -207,6 +208,13 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               let sz = attrs[.size] as? NSNumber else { return nil }
         return sz.uint64Value
+    }
+
+    private func vvfsHeaderHex(at url: URL) -> String? {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? fh.close() }
+        guard let hdr = try? fh.read(upToCount: 24), hdr.count == 24 else { return nil }
+        return hdr.map { String(format: "%02x", $0) }.joined()
     }
 
     private func startWifiSync(baseURLString: String) {
@@ -297,7 +305,14 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                     let rawName = String(item.path.dropLast(5))
                     let inGameRaw = gameDir.appendingPathComponent(rawName)
                     let haveOrig = item.orig_size.map { $0 > 0 && self.fileSize(at: inGameRaw) == $0 } ?? false
-                    if self.fileSize(at: dstUrl) == item.size || self.fileSize(at: inGameVvfs) == item.size || haveOrig {
+                    let matchesVvfs: (URL) -> Bool = { url in
+                        guard self.fileSize(at: url) == item.size else { return false }
+                        if let wantHdr = item.hdr_hex {
+                            return self.vvfsHeaderHex(at: url) == wantHdr
+                        }
+                        return true
+                    }
+                    if matchesVvfs(dstUrl) || matchesVvfs(inGameVvfs) || haveOrig {
                         skipped += 1
                         doneBytes += item.size
                         continue

@@ -4,6 +4,7 @@
 
 #include <windows.h>
 #include <d3d12.h>
+#include <gta6rt/com_thunk.h>
 
 #include <atomic>
 #include <cstdint>
@@ -100,7 +101,7 @@ public:
             }
             if (data) {
                 if (entry.is_interface) {
-                    if (entry.object) entry.object->AddRef();
+                    if (entry.object) rt::com_thunk::host_add_ref(entry.object);
                     std::memcpy(data, &entry.object, sizeof(IUnknown*));
                 } else if (bytes) {
                     std::memcpy(data, entry.bytes.data(), bytes);
@@ -124,7 +125,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID guid, const IUnknown* object) override {
         IUnknown* held = const_cast<IUnknown*>(object);
-        if (held) held->AddRef();
+        if (held) rt::com_thunk::host_add_ref(held);
         store(PrivateData{guid, {}, held, true});
         return S_OK;
     }
@@ -146,15 +147,15 @@ public:
     static T* from(IUnknown* object) {
         if (!object) return nullptr;
         void* implementation = nullptr;
-        if (FAILED(object->QueryInterface(T::kTag, &implementation))) return nullptr;
-        static_cast<T*>(implementation)->Release();  // the caller holds its own reference
+        if (FAILED(rt::com_thunk::host_qi(object, T::kTag, &implementation))) return nullptr;
+        rt::com_thunk::host_release(static_cast<T*>(implementation));  // the caller holds its own reference
         return static_cast<T*>(implementation);
     }
 
 protected:
     virtual ~Object() {
         for (auto& entry : data_)
-            if (entry.object) entry.object->Release();
+            if (entry.object) rt::com_thunk::host_release(entry.object);
     }
 
 private:
@@ -186,7 +187,7 @@ private:
             }
             if (entry) data_.push_back(std::move(*entry));
         }
-        if (released) released->Release();
+        if (released) rt::com_thunk::host_release(released);
         return found;
     }
 
@@ -201,8 +202,8 @@ template<class Derived, class Stubs, class... Interfaces>
 class Child : public Object<Derived, Stubs, Interfaces...> {
 public:
     void attach_device(IUnknown* device) {
-        if (device) device->AddRef();
-        if (device_) device_->Release();
+        if (device) rt::com_thunk::host_add_ref(device);
+        if (device_) rt::com_thunk::host_release(device_);
         device_ = device;
     }
 
@@ -214,12 +215,12 @@ public:
     HRESULT STDMETHODCALLTYPE GetDevice(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
-        return device_ ? device_->QueryInterface(riid, out) : E_NOINTERFACE;
+        return device_ ? rt::com_thunk::host_qi(device_, riid, out) : E_NOINTERFACE;
     }
 
 protected:
     ~Child() override {
-        if (device_) device_->Release();
+        if (device_) rt::com_thunk::host_release(device_);
     }
 
 private:
@@ -228,8 +229,12 @@ private:
 
 template<class T>
 HRESULT hand_out(T* object, REFIID riid, void** out) {
-    const HRESULT hr = object->QueryInterface(riid, out);
-    object->Release();
+    const HRESULT hr = rt::com_thunk::host_qi(object, riid, out);
+    rt::com_thunk::host_release(object);
+    if constexpr (requires { T::kGuestVtableSlots; }) {
+        if (SUCCEEDED(hr) && out && *out)
+            rt::com_thunk::patch_object_vtable(*out, T::kGuestVtableSlots, T::kGuestVtableLabel);
+    }
     return hr;
 }
 

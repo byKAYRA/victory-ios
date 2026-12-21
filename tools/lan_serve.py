@@ -56,6 +56,7 @@ def build_manifest(root: Path) -> dict:
                         hdr = f.read(24)
                     if len(hdr) == 24 and hdr[:8] == b"VVFS0001":
                         entry["orig_size"] = int.from_bytes(hdr[16:24], "little")
+                        entry["hdr_hex"] = hdr.hex()
                 except OSError:
                     pass
             files.append(entry)

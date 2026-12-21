@@ -2682,14 +2682,14 @@ UploadChunk* upload_chunk_new(DeviceProxy* device, std::size_t size) {
         &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
         __uuidof(ID3D12Resource), reinterpret_cast<void**>(&resource));
     void* cpu = nullptr;
-    if (SUCCEEDED(hr) && resource && SUCCEEDED(resource->Map(0, nullptr, &cpu)) && cpu &&
-        resource->GetGPUVirtualAddress() != 0) {
+    if (SUCCEEDED(hr) && resource && SUCCEEDED(rt::com_thunk::host_call_com<8, HRESULT>(resource, UINT(0), static_cast<const D3D12_RANGE*>(nullptr), &cpu)) && cpu &&
+        rt::com_thunk::host_call_com<11, UINT64>(resource) != 0) {
         chunk->resource = resource;
         chunk->cpu_base = static_cast<std::uint8_t*>(cpu);
-        chunk->gpu_base = resource->GetGPUVirtualAddress();
+        chunk->gpu_base = rt::com_thunk::host_call_com<11, UINT64>(resource);
         return chunk;
     }
-    if (resource) resource->Release();
+    if (resource) rt::com_thunk::host_release(resource);
     // A device that cannot hand out a mapped buffer (a mock, or an older layer without buffer device
     // addresses) still gets memory to write; upload_translate leaves its addresses alone.
     auto* cpu_fallback = static_cast<std::uint8_t*>(
@@ -2771,8 +2771,8 @@ void destroy_upload_state(void* upload_state) {
     for (UploadChunk* chunk = arena->chunks; chunk;) {
         UploadChunk* next = chunk->next;
         if (chunk->resource) {
-            chunk->resource->Unmap(0, nullptr);
-            chunk->resource->Release();
+            rt::com_thunk::host_call_com<9, void>(chunk->resource, UINT(0), static_cast<const D3D12_RANGE*>(nullptr));
+            rt::com_thunk::host_release(chunk->resource);
         } else {
             VirtualFree(chunk->cpu_base, 0, MEM_RELEASE);
         }
@@ -3342,7 +3342,7 @@ void describe_slot_arg(ListProxy* self, std::uint64_t value, char* out, std::siz
         std::uint64_t start = 0, size = 0;
         if (dev && dev->resource_provider)
             if (ID3D12Resource* r = dev->resource_provider(dev->real, value, 1, &start, &size)) {
-                r->Release();
+                rt::com_thunk::host_release(r);
                 return void(std::snprintf(out, room, "gpu-va in buffer (+0x%llx of 0x%llx)",
                                           static_cast<unsigned long long>(value - start),
                                           static_cast<unsigned long long>(size)));
@@ -3354,7 +3354,8 @@ void describe_slot_arg(ListProxy* self, std::uint64_t value, char* out, std::siz
     if (proxy_real_object(p)) return void(std::snprintf(out, room, "proxy"));
     if (value == self->slot_pso) return void(std::snprintf(out, room, "the bound pso"));
     if (ID3D12Resource* r = known_resource(value)) {
-        const D3D12_RESOURCE_DESC d = r->GetDesc();
+        D3D12_RESOURCE_DESC d{};
+        rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(r, &d);
         return void(std::snprintf(out, room, "resource(dim %d fmt %d %llux%ux%u)", int(d.Dimension), int(d.Format),
                                   static_cast<unsigned long long>(d.Width), d.Height, d.DepthOrArraySize));
     }
@@ -3368,7 +3369,7 @@ void describe_slot_arg(ListProxy* self, std::uint64_t value, char* out, std::siz
         std::uint64_t start = 0, size = 0;
         if (ID3D12Resource* r = device->resource_provider(device->real, value, 1, &start, &size)) {
             learn_resource_vtable(r);
-            r->Release();
+            rt::com_thunk::host_release(r);
             return void(std::snprintf(out, room, "gpu-va in buffer (+0x%llx of 0x%llx)",
                                       static_cast<unsigned long long>(value - start),
                                       static_cast<unsigned long long>(size)));
@@ -3622,7 +3623,7 @@ bool forward_console_slot(ListProxy* self, unsigned slot, std::uint64_t a1, std:
                 !probe)
                 return static_cast<const void*>(nullptr);
             const void* vt = *reinterpret_cast<const void* const*>(probe);
-            probe->Release();
+            rt::com_thunk::host_release(probe);
             return vt;
         }();
         const void* vt = object_vtable(a1);
@@ -3631,7 +3632,9 @@ bool forward_console_slot(ListProxy* self, unsigned slot, std::uint64_t a1, std:
         auto* heap = reinterpret_cast<ID3D12QueryHeap*>(a1);
         if (slot == kConsoleListQueryResolve) {
             ID3D12Resource* dst = known_resource(a5);
-            if (!dst || dst->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || a6 % 8)
+            D3D12_RESOURCE_DESC _dst_d{};
+            if (dst) rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(dst, &_dst_d);
+            if (!dst || _dst_d.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || a6 % 8)
                 return slot_refused(slot, "the destination is not a known buffer at an 8-byte offset", a1, a2, a3, a4),
                        false;
             self->part_has_work = true;
@@ -3753,8 +3756,8 @@ bool forward_console_slot(ListProxy* self, unsigned slot, std::uint64_t a1, std:
         } else if (rt::d3d12::record_copy_by_address(reinterpret_cast<ID3D12GraphicsCommandList*>(self->real), a1, a2, a3)) {
             self->part_has_work = true;
             slot_forwarded(slot);
-            if (dst) dst->Release();
-            if (src) src->Release();
+            if (dst) rt::com_thunk::host_release(dst);
+            if (src) rt::com_thunk::host_release(src);
             return true;
 #endif
         } else {
@@ -3765,8 +3768,8 @@ bool forward_console_slot(ListProxy* self, unsigned slot, std::uint64_t a1, std:
                                            : "a buffer holds only part of the range",
                          a1, a2, a3, a4);
         }
-        if (dst) dst->Release();
-        if (src) src->Release();
+        if (dst) rt::com_thunk::host_release(dst);
+        if (src) rt::com_thunk::host_release(src);
         return held && !overlap;
     }
     if (slot == kConsoleListDispatchShaped) {
@@ -5013,7 +5016,7 @@ bool create_srv_from_raw_x(DeviceProxy* self, std::uint64_t texture_words, std::
     std::uint64_t start = 0, size = 0;
     ID3D12Resource* resource = self->resource_provider(self->real, shape.va, shape.resource.Width, &start, &size);
     if (!resource || shape.va < start || shape.va - start >= size) {
-        if (resource) resource->Release();
+        if (resource) rt::com_thunk::host_release(resource);
         // LOCAL: a small raw view over the title's own memory becomes a raw buffer V# through the constant-view path,
         // which resolves a title address to its GPU copy (#9137). LEONIDA_SLOT70_TITLE=0 keeps the null view.
         static const bool title_views = [] { const char* v = std::getenv("LEONIDA_SLOT70_TITLE"); return !(v && *v == '0'); }();
@@ -5037,7 +5040,7 @@ bool create_srv_from_raw_x(DeviceProxy* self, std::uint64_t texture_words, std::
     const std::uint64_t offset = shape.va - start;
     const std::uint64_t elements = std::min<std::uint64_t>(shape.resource.Width, size - offset) / 4;
     if (offset % 4 || !elements || elements > UINT32_MAX) {
-        resource->Release();
+        rt::com_thunk::host_release(resource);
         log_slot70_null_once("address or width is not 4-byte aligned or too large", texture_words, view_desc);
         return false;
     }
@@ -5049,7 +5052,7 @@ bool create_srv_from_raw_x(DeviceProxy* self, std::uint64_t texture_words, std::
     view.Buffer.NumElements = static_cast<UINT>(elements);
     view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
     self->real->CreateShaderResourceView(resource, &view, D3D12_CPU_DESCRIPTOR_HANDLE{destination});
-    resource->Release();
+    rt::com_thunk::host_release(resource);
     static std::atomic<bool> logged{false};
     if (first_call(logged))
         std::fprintf(stderr, "[rt] d3d12_xs: slot 70 wrote a raw buffer view (va 0x%llx, first element %llu, %u elements)\n",
@@ -5865,7 +5868,7 @@ void lease_title_resource_memory(DeviceProxy* self, void* created, const D3D12_R
     if (!memory) return;
     ID3D12Object* object = nullptr;
     auto* const lease = new (std::nothrow) TitleMemoryLease(memory, free_fn);
-    if (!lease || FAILED(static_cast<IUnknown*>(created)->QueryInterface(__uuidof(ID3D12Object),
+    if (!lease || FAILED(rt::com_thunk::host_qi(static_cast<IUnknown*>(created), __uuidof(ID3D12Object),
                                                                          reinterpret_cast<void**>(&object)))) {
         if (lease)
             lease->Release();  // frees the memory
@@ -5873,10 +5876,10 @@ void lease_title_resource_memory(DeviceProxy* self, void* created, const D3D12_R
             free_fn(memory, kXmemCommittedResourceAttributes);
         return;
     }
-    const HRESULT kept = object->SetPrivateDataInterface(kTitleMemoryLeaseGuid, lease);  // the resource's reference
+    const HRESULT kept = rt::com_thunk::host_call_com<5, HRESULT>(object, &kTitleMemoryLeaseGuid, static_cast<const IUnknown*>(lease));  // the resource's reference
     if (SUCCEEDED(kept) && self->texture_lease_provider && clean_desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
         self->texture_lease_provider(static_cast<IUnknown*>(created), memory, static_cast<std::size_t>(size), layout);
-    object->Release();
+    rt::com_thunk::host_release(object);
     lease->Release();  // ours; from here the resource's reference is the only one
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true, std::memory_order_relaxed))
@@ -6375,7 +6378,7 @@ HRESULT create_depth_uav_backing(DeviceProxy* self, const D3D12_HEAP_PROPERTIES*
     if (FAILED(hr)) return hr;
     hr = self->depth_stencil_uav_provider(*out, storage_flags);
     if (FAILED(hr)) {
-        (*out)->Release();
+        rt::com_thunk::host_release(*out);
         *out = nullptr;
         if (refused) *refused = depth_provider_refusal(hr);
     }
@@ -6445,9 +6448,12 @@ HRESULT proxy_create_resource(DeviceProxy* self, const D3D12_HEAP_PROPERTIES* he
         HRESULT hr = create_depth_uav_backing(self, heap_properties, heap_flags, depth_image_desc(pc_desc),
                                               depth_image_state(initial_state), clear_value, &resource, &refused);
         if (SUCCEEDED(hr)) {
-            hr = resource->QueryInterface(*riid, out);
-            if (SUCCEEDED(hr)) lease_title_resource_memory(self, *out, pc_desc, unsigned(xbox_desc->Layout));
-            resource->Release();
+            hr = rt::com_thunk::host_qi(resource, *riid, out);
+            if (SUCCEEDED(hr) && out && *out) {
+                rt::com_thunk::patch_object_vtable(*out, 15, "ID3D12Resource");
+                lease_title_resource_memory(self, *out, pc_desc, unsigned(xbox_desc->Layout));
+            }
+            rt::com_thunk::host_release(resource);
             return hr;
         }
         if (!refused) return hr;
@@ -6826,23 +6832,23 @@ std::uint64_t proxy_slot74(std::uint64_t a1, std::uint64_t a2, std::uint64_t a3)
 // does not model is logged once: the PSO is still returned, and slot 55 refuses it as a base.
 void keep_pso_stream(IUnknown* pso, const D3D12_PIPELINE_STATE_STREAM_DESC& desc) {
     ID3D12Object* object = nullptr;
-    if (FAILED(pso->QueryInterface(__uuidof(ID3D12Object), reinterpret_cast<void**>(&object))) || !object) return;
+    if (FAILED(rt::com_thunk::host_qi(pso, __uuidof(ID3D12Object), reinterpret_cast<void**>(&object))) || !object) return;
     auto record = PsoStreamRecord::capture(desc, used_console_stream);
     static std::atomic<bool> logged{false};
     if (!record || !attach_pso_record(object, std::move(record))) {
         if (!logged.exchange(true, std::memory_order_relaxed))
             std::fprintf(stderr, "[rt] d3d12_xs: a pipeline state stream is not kept for derivation (unmodelled subobject or allocation failure); slot 55 refuses that PSO as a base\n");
     }
-    object->Release();
+    rt::com_thunk::host_release(object);
 }
 
 // A slot-55 PSO keeps the record derive_stream made: its bytes are the stream it was created from and its payloads are
 // the base's, so the shader bytecode and arrays the stream points at are not copied again for every derived PSO.
 void keep_derived_record(IUnknown* pso, std::unique_ptr<PsoStreamRecord> record) {
     ID3D12Object* object = nullptr;
-    if (FAILED(pso->QueryInterface(__uuidof(ID3D12Object), reinterpret_cast<void**>(&object))) || !object) return;
+    if (FAILED(rt::com_thunk::host_qi(pso, __uuidof(ID3D12Object), reinterpret_cast<void**>(&object))) || !object) return;
     attach_pso_record(object, std::move(record));
-    object->Release();
+    rt::com_thunk::host_release(object);
 }
 
 // The PC CreatePipelineState (PC slot 47) that slots 86 and 55 share: on success the stream is kept on the PSO.

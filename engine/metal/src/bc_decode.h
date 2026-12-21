@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace gta6rt::metal {
@@ -13,9 +14,12 @@ std::uint32_t bc_decoded_bytes_per_pixel(std::uint32_t dxgi);
 
 // Decodes a 2D block-compressed image region (width x height texels) from `src`
 // (with `src_row_pitch` bytes per 4-texel block row) into `dst`
-// (with `dst_row_pitch` bytes per texel row). Returns false if format unsupported.
+// (with `dst_row_pitch` bytes per texel row). Optional `src_size`/`dst_size` enable
+// strict bounds checking (0 = caller guarantees sizing). Returns false if format unsupported
+// or bounds check fails.
 bool decode_bc_image(std::uint32_t dxgi, std::uint32_t width, std::uint32_t height,
                      const std::uint8_t* src, std::uint32_t src_row_pitch,
-                     std::uint8_t* dst, std::uint32_t dst_row_pitch);
+                     std::uint8_t* dst, std::uint32_t dst_row_pitch,
+                     std::size_t src_size = 0, std::size_t dst_size = 0);
 
 }  // namespace gta6rt::metal

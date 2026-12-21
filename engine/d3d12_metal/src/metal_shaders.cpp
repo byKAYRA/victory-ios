@@ -211,6 +211,10 @@ MetalShaders::Library MetalShaders::find(const std::string& name, const std::str
         if (error) *error = it->second;
         return {};
     }
+#if TARGET_OS_IPHONE
+    if (error) *error = "not in the iOS shader pack";
+    return {};
+#endif
     if (stopping_ || config_.tool.empty()) {
         if (error) *error = "not in the shader store, and no builder";
         return {};

@@ -2726,17 +2726,32 @@ void Encoder::visit(const Cmd& cmd) {
                             t->format().orig_dxgi, w, h);
                     return;
                 }
+                const std::uint64_t buf_len = b->mtl().length;
+                if (k.offset >= buf_len) {
+                    log("copy_buffer_to_texture: bc_decoded offset %llu >= buffer length %llu",
+                        static_cast<unsigned long long>(k.offset), static_cast<unsigned long long>(buf_len));
+                    return;
+                }
+                const std::size_t src_avail = static_cast<std::size_t>(buf_len - k.offset);
                 const auto* src_ptr = static_cast<const std::uint8_t*>(b->mtl().contents) + k.offset;
                 const std::uint32_t bpp = t->format().decoded_bytes;
-                const std::uint32_t dst_pitch = (w * bpp + 255u) & ~255u;
-                const std::size_t dst_size = std::size_t(dst_pitch) * h;
+                const std::uint64_t dst_pitch64 = (std::uint64_t(w) * bpp + 255u) & ~std::uint64_t(255u);
+                const std::uint64_t dst_size64 = dst_pitch64 * h;
+                if (dst_size64 == 0 || dst_size64 > q_->device()->mtl().maxBufferLength) {
+                    log("copy_buffer_to_texture: bc_decoded staging size %llu out of range",
+                        static_cast<unsigned long long>(dst_size64));
+                    return;
+                }
+                const std::uint32_t dst_pitch = static_cast<std::uint32_t>(dst_pitch64);
+                const std::size_t dst_size = static_cast<std::size_t>(dst_size64);
                 id<MTLBuffer> tmp = [q_->device()->mtl() newBufferWithLength:dst_size options:MTLResourceStorageModeShared];
                 if (!tmp || !decode_bc_image(t->format().orig_dxgi, w, h, src_ptr, pitch,
-                                             static_cast<std::uint8_t*>(tmp.contents), dst_pitch)) {
+                                             static_cast<std::uint8_t*>(tmp.contents), dst_pitch,
+                                             src_avail, dst_size)) {
                     static std::atomic<int> s_bc_fail{0};
                     if (s_bc_fail.fetch_add(1, std::memory_order_relaxed) < 8)
-                        log("copy_buffer_to_texture: software BC decode failed (dxgi=%u %ux%u pitch=%u)",
-                            t->format().orig_dxgi, w, h, pitch);
+                        log("copy_buffer_to_texture: software BC decode failed (dxgi=%u %ux%u pitch=%u avail=%zu)",
+                            t->format().orig_dxgi, w, h, pitch, src_avail);
                     return;
                 }
                 [blit() copyFromBuffer:tmp
@@ -2763,6 +2778,31 @@ void Encoder::visit(const Cmd& cmd) {
                                options:opt];
             }
         } else {
+            if (t->format().bc_decoded) {
+                const std::uint32_t bpp = t->format().decoded_bytes;
+                const std::uint64_t uncomp_pitch64 = std::uint64_t(w) * bpp;
+                const std::uint64_t uncomp_bytes64 = uncomp_pitch64 * h;
+                if (pitch < uncomp_pitch64 || k.offset + uncomp_bytes64 > b->mtl().length) {
+                    static std::atomic<int> s_bc_rd{0};
+                    if (s_bc_rd.fetch_add(1, std::memory_order_relaxed) < 8)
+                        log("copy_texture_to_buffer: bc_decoded readback skipped (dxgi=%u %ux%u pitch=%u need=%llu)",
+                            t->format().orig_dxgi, w, h, pitch, static_cast<unsigned long long>(uncomp_pitch64));
+                    return;
+                }
+                TitleWrites::get().note(b, k.offset, uncomp_bytes64, "copy_texture_to_buffer", 0,
+                                        q_->last_serial() + 1, cb_);
+                [blit() copyFromTexture:t->mtl()
+                                 sourceSlice:slice
+                                 sourceLevel:k.mip
+                                sourceOrigin:MTLOriginMake(k.x, k.y, z)
+                                  sourceSize:MTLSizeMake(w, h, 1)
+                                    toBuffer:b->mtl()
+                           destinationOffset:k.offset
+                      destinationBytesPerRow:pitch
+                    destinationBytesPerImage:static_cast<std::size_t>(pitch) * h
+                                     options:opt];
+                return;
+            }
             TitleWrites::get().note(b, k.offset, std::uint64_t(pitch) * rows, "copy_texture_to_buffer", 0,
                                     q_->last_serial() + 1, cb_);
             [blit() copyFromTexture:t->mtl()
@@ -2782,6 +2822,14 @@ void Encoder::visit(const Cmd& cmd) {
         const TextureCopy& k = c->copy;
         auto* src = static_cast<MetalTexture*>(k.src);
         auto* dst = static_cast<MetalTexture*>(k.dst);
+        if (src->format().bc_decoded != dst->format().bc_decoded &&
+            src->mtl().pixelFormat != dst->mtl().pixelFormat) {
+            static std::atomic<int> s_bc_mismatch{0};
+            if (s_bc_mismatch.fetch_add(1, std::memory_order_relaxed) < 8)
+                log("copy_texture: skipped mismatched bc_decoded copy (%u -> %u)",
+                    src->format().orig_dxgi, dst->format().orig_dxgi);
+            return;
+        }
         const bool src3 = src->mtl().textureType == MTLTextureType3D, dst3 = dst->mtl().textureType == MTLTextureType3D;
         discarded_.erase(k.dst);
         [blit() copyFromTexture:src->mtl()

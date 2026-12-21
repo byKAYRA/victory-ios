@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "d3d12_xs_rootsig.h"
+#include <gta6rt/com_thunk.h>
 
 namespace rt::d3d12_vulkan {
 namespace {
@@ -181,6 +182,7 @@ HRESULT finish(const Normal& n, bool ok, ID3DBlob** blob, ID3DBlob** error) {
     if (!logged.exchange(true))
         std::fprintf(stderr, "[rt] d3d12_xs: root signatures are serialized by the layer's RTS0 writer (no host d3d12.dll)\n");
     *blob = new (std::nothrow) Blob(write_rts0(n));
+    if (*blob) rt::com_thunk::patch_object_vtable(*blob, 5, "ID3DBlob");
     return *blob ? S_OK : E_OUTOFMEMORY;
 }
 

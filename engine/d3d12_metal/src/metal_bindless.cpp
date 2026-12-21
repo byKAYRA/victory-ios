@@ -1,6 +1,7 @@
 #include "metal_bindless.h"
 #include "metal_ledger.h"
 
+#include <TargetConditionals.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -21,7 +22,11 @@ constexpr std::uint8_t kInUse = 1;
 // Index counts by binding (vulkan_bindless.h's layout at the sizes its size_bindings() grows to on a large GPU; a
 // Metal argument buffer of tier 2 holds them all).
 constexpr std::array<std::uint32_t, bindless::binding_count> kCounts = {
+#if TARGET_OS_IPHONE
+    65536, 1024, 1, 16384, 4096, 4096, 4096, 4096,   // 0 2D, 1 samplers (Apple8 max=1024), 2 table, 3 2D array, ...
+#else
     65536, 2048, 1, 16384, 4096, 4096, 4096, 4096,   // 0 2D, 1 samplers, 2 table, 3 2D array, 4 2D r32ui, 5 1D, 6 3D, 7 3D r32ui
+#endif
     4096, 4096, 4096,                                // 8-10 2D storage
     4096, 4096, 4096,                                // 11-13 2D-array storage
     4096, 4096, 4096,                                // 14-16 3D storage

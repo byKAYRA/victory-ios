@@ -7,6 +7,7 @@
 #include <memory>
 #include <new>
 #include <vector>
+#include <gta6rt/com_thunk.h>
 
 namespace rt::d3d12_vulkan {
 namespace {
@@ -236,6 +237,12 @@ HRESULT create(const void* data, SIZE_T size, REFIID iid, void** out) {
     if (!obj) return E_OUTOFMEMORY;
     const HRESULT hr = obj->QueryInterface(iid, out);
     obj->Release();
+    if (SUCCEEDED(hr) && out && *out) {
+        rt::com_thunk::patch_object_vtable(
+            *out,
+            (iid == __uuidof(ID3D12VersionedRootSignatureDeserializer)) ? 5 : 4,
+            "ID3D12RootSignatureDeserializer");
+    }
     return hr;
 }
 

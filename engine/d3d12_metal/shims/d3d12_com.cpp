@@ -1,3 +1,4 @@
+#include <gta6rt/com_thunk.h>
 #include <cstdlib>
 #include "../src/a8_red_fragment.h"
 #include "d3d12_com.h"
@@ -64,7 +65,7 @@ struct TileGrid {
 
 static TileGrid tile_grid(ID3D12Resource* resource) {
     if (!resource) return {};
-    const auto desc = resource->GetDesc();
+    const auto desc = ([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(resource, &_d); return _d; }());
     if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && desc.Width)
         return {1 + (desc.Width - 1) / leonida::tile_size_in_bytes, 1};
     if (!is_sparse_image(resource)) return {};
@@ -166,6 +167,8 @@ class CommandSignature final
 public:
     // {9a4e1c2b-55d8-4f7a-b012-3c8e7a1f6d90}
     static constexpr GUID kTag{0x9a4e1c2b, 0x55d8, 0x4f7a, {0xb0, 0x12, 0x3c, 0x8e, 0x7a, 0x1f, 0x6d, 0x90}};
+    static constexpr size_t kGuestVtableSlots = 8;
+    static constexpr const char* kGuestVtableLabel = "ID3D12CommandSignature";
 
     CommandSignature(leonida::IndirectKind kind, UINT byte_stride, UINT packed_size,
                      std::span<const D3D12_INDIRECT_ARGUMENT_DESC> prefix)
@@ -721,8 +724,8 @@ public:
             return check(false);
         const auto tiled_id = resource_id(tiled), linear_id = resource_id(linear);
         if (is_sparse_image(tiled)) {
-            const auto buffer = linear->GetDesc();
-            const auto desc = tiled->GetDesc();
+            const auto buffer = ([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(linear, &_d); return _d; }());
+            const auto desc = ([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(tiled, &_d); return _d; }());
             const auto count = size->UseBox ? std::uint64_t(size->Width) * size->Height : size->NumTiles;
             if (type_ == D3D12_COMMAND_LIST_TYPE_BUNDLE || buffer.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
                 linear_offset > buffer.Width || count > (buffer.Width - linear_offset) / leonida::tile_size_in_bytes)
@@ -803,7 +806,7 @@ public:
         if (type_ == D3D12_COMMAND_LIST_TYPE_BUNDLE) return check(false);
         const auto integer_color = [](ID3D12Resource* resource) {
             if (!resource) return false;
-            const auto desc = resource->GetDesc();
+            const auto desc = ([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(resource, &_d); return _d; }());
             return !(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) &&
                    color_resolve_format_is_integer(desc.Format);
         };
@@ -845,7 +848,7 @@ public:
             if (offset != 0 || op != D3D12_PREDICATION_OP_EQUAL_ZERO) return check(false);
             return check(list_.set_predication({0, 0, 0}));
         }
-        const auto desc = buffer->GetDesc();
+        const auto desc = ([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(buffer, &_d); return _d; }());
         if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) return check(false);
         if (offset % leonida::predication_alignment != 0 || offset > desc.Width ||
             desc.Width - offset < leonida::predication_alignment)
@@ -1005,11 +1008,11 @@ public:
         const bool terminal_only = sig->terminal_only();
         if (type_ == D3D12_COMMAND_LIST_TYPE_BUNDLE && (count_buffer || !terminal_only))
             return check(false);  // only a fixed count and one operation are legal in a bundle
-        const auto arg_desc = argument_buffer->GetDesc();
+        const auto arg_desc = argument_([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(buffer, &_d); return _d; }());
         if (arg_desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || argument_buffer_offset % 4 != 0)
             return check(false);
         if (count_buffer) {
-            const auto count_desc = count_buffer->GetDesc();
+            const auto count_desc = count_([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(buffer, &_d); return _d; }());
             if (count_desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || count_buffer_offset % 4 != 0 ||
                 count_desc.Width < sizeof(UINT) || count_buffer_offset > count_desc.Width - sizeof(UINT))
                 return check(false);
@@ -1325,7 +1328,7 @@ private:
     }
     static void describe_barrier_resource(ID3D12Resource* resource) {
         if (!resource) return void(std::fprintf(stderr, "[rt] d3d12:   resource null\n"));
-        const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+        const D3D12_RESOURCE_DESC desc = ([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(resource, &_d); return _d; }());
         std::fprintf(stderr,
                      "[rt] d3d12:   resource %p dimension %d format %d %llux%ux%u mips %u samples %u layout %d "
                      "flags 0x%x\n",
@@ -1373,8 +1376,8 @@ private:
                      const D3D12_SUBRESOURCE_RANGE_UINT64* ranges) {
         if (type_ == D3D12_COMMAND_LIST_TYPE_BUNDLE || !dst || !src || (count && (!resources || !ranges)))
             return check(false);
-        const auto dst_desc = dst->GetDesc();
-        const auto src_desc = src->GetDesc();
+        const auto dst_desc = ([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(dst, &_d); return _d; }());
+        const auto src_desc = ([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(src, &_d); return _d; }());
         if (dst_desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
             src_desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
             return check(false);
@@ -1386,7 +1389,7 @@ private:
         for (UINT i = 0; i < count; ++i) {
             ID3D12Resource* dep = resources[i];
             if (!dep) return check(false);
-            const auto dep_desc = dep->GetDesc();
+            const auto dep_desc = ([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(dep, &_d); return _d; }());
             const auto& r = ranges[i];
             UINT64 begin = r.Range.Begin;
             UINT64 end = r.Range.End;
@@ -1450,7 +1453,7 @@ private:
                     out.layer_count = slices.w_size;
                 } else {
                     // Untagged T#s select the entire resource mip, even if DEPTH describes a smaller or larger view.
-                    const auto desc = resource->GetDesc();
+                    const auto desc = ([&]{ D3D12_RESOURCE_DESC _d{}; rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(resource, &_d); return _d; }());
                     const auto depth = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
                                            ? std::uint32_t(desc.DepthOrArraySize) : image.depth;
                     out.first_layer = 0;
@@ -1684,12 +1687,12 @@ private:
 
     void hold(IUnknown* object) {
         if (!object || std::find(held_.begin(), held_.end(), object) != held_.end()) return;
-        object->AddRef();
+        rt::com_thunk::host_add_ref(object);
         held_.push_back(object);
     }
 
     void release_held() {
-        for (IUnknown* object : held_) object->Release();
+        for (IUnknown* object : held_) rt::com_thunk::host_release(object);
         held_.clear();
     }
 
@@ -2230,12 +2233,12 @@ public:
 
     static std::shared_ptr<void> pin_lists(const std::vector<const GraphicsCommandList*>& lists) {
         auto objects = std::shared_ptr<std::vector<IUnknown*>>(new std::vector<IUnknown*>, [](auto* held) {
-            for (IUnknown* object : *held) object->Release();
+            for (IUnknown* object : *held) rt::com_thunk::host_release(object);
             delete held;
         });
         for (const GraphicsCommandList* list : lists)
             for (IUnknown* object : list->pinned()) {
-                object->AddRef();
+                rt::com_thunk::host_add_ref(object);
                 objects->push_back(object);
             }
         return objects;
@@ -2243,8 +2246,8 @@ public:
 
     static leonida::MetalQueue::PinFn fence_pin(ID3D12Fence* fence) {
         return [fence]() -> std::shared_ptr<void> {
-            fence->AddRef();
-            return std::shared_ptr<void>(fence, [](void* held) { static_cast<ID3D12Fence*>(held)->Release(); });
+            rt::com_thunk::host_add_ref(fence);
+            return std::shared_ptr<void>(fence, [](void* held) { rt::com_thunk::host_release(static_cast<ID3D12Fence*>(held)); });
         };
     }
 
@@ -2474,6 +2477,7 @@ private:
 namespace metal_gates {
 bool relay(ID3D12CommandQueue* queue, ID3D12Fence* gate, std::uint64_t value, ID3D12Fence* const* fences,
            const std::uint64_t* values, std::size_t count) {
+    if (ID3D12CommandQueue* real = d3d12_xs::queue_proxy_real_queue(queue)) queue = real;
     CommandQueue* q = queue ? CommandQueue::from(queue) : nullptr;
     Fence* g = gate ? Fence::from(gate) : nullptr;
     if (!q || !g || !g->fence() || !count) return false;
@@ -2488,6 +2492,7 @@ bool relay(ID3D12CommandQueue* queue, ID3D12Fence* gate, std::uint64_t value, ID
 }
 
 bool held_work(ID3D12CommandQueue* queue, std::uint64_t* out, std::size_t count) {
+    if (ID3D12CommandQueue* real = d3d12_xs::queue_proxy_real_queue(queue)) queue = real;
     CommandQueue* q = queue ? CommandQueue::from(queue) : nullptr;
     std::uint64_t census[5] = {};
     if (!q || !out || !q->metal_queue().hold_census(census)) return false;

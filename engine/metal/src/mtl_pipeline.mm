@@ -1038,7 +1038,7 @@ MTLRenderPipelineDescriptor* MetalRenderPipeline::make_descriptor(bool for_rect,
     if (for_rect) {
         std::string werr;
         double secs = 0;
-        id<MTLLibrary> lib = device_->compile_msl(rect_wrapper_.source, 3, 0, false, &werr, &secs);
+        id<MTLLibrary> lib = device_->compile_msl(rect_wrapper_.source, 3, 1, true, &werr, &secs);
         if (!lib) {
             err = "rect wrapper compile: " + werr;
             return nil;
@@ -1054,7 +1054,7 @@ MTLRenderPipelineDescriptor* MetalRenderPipeline::make_descriptor(bool for_rect,
     if (d24_mode_ == D24Mode::fragment) {
         std::string werr;
         double secs = 0;
-        id<MTLLibrary> lib = device_->compile_msl(d24_wrapper_.source, 3, 0, false, &werr, &secs);
+        id<MTLLibrary> lib = device_->compile_msl(d24_wrapper_.source, 3, 1, true, &werr, &secs);
         if (!lib) {
             err = "D24 fragment wrapper compile: " + werr;
             return nil;

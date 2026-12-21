@@ -174,7 +174,7 @@ Status MetalTexture::write_region(std::uint32_t mip, std::uint32_t layer, std::u
         decoded.resize(std::size_t(upload_pitch) * height);
         if (!decode_bc_image(format_.orig_dxgi, width, height,
                              static_cast<const std::uint8_t*>(data), row_pitch,
-                             decoded.data(), upload_pitch)) {
+                             decoded.data(), upload_pitch, 0, decoded.size())) {
             return Status::unsupported;
         }
         upload_ptr = decoded.data();
@@ -186,6 +186,15 @@ Status MetalTexture::write_region(std::uint32_t mip, std::uint32_t layer, std::u
                       withBytes:upload_ptr
                     bytesPerRow:upload_pitch
                   bytesPerImage:std::size_t(upload_pitch) * height];
+        return Status::ok;
+    }
+    if (texture_.textureType == MTLTextureType1D || texture_.textureType == MTLTextureType1DArray) {
+        [texture_ replaceRegion:MTLRegionMake1D(x, width)
+                    mipmapLevel:mip
+                          slice:layer
+                      withBytes:upload_ptr
+                    bytesPerRow:0
+                  bytesPerImage:0];
         return Status::ok;
     }
     [texture_ replaceRegion:MTLRegionMake2D(x, y, width, height)
