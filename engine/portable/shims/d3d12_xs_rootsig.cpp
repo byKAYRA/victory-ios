@@ -1,5 +1,7 @@
 #include "d3d12_xs_rootsig.h"
 
+#include <gta6rt/com_thunk.h>
+
 #include <cstring>
 #include <new>
 
@@ -270,7 +272,7 @@ void give(ID3DBlob** slot, ID3DBlob* blob) {
     if (slot)
         *slot = blob;
     else if (blob)
-        blob->Release();
+        rt::com_thunk::host_release(blob);
 }
 
 // Shared retry: `first` is the failed attempt on `flags`, `error` the host's error blob. Calls `fn` again without
@@ -282,22 +284,24 @@ HRESULT finish_retry(bool retried, HRESULT hr, uint32_t flags, ID3DBlob* first, 
         give(error, first_error);
         return hr;
     }
-    if (first) first->Release();
-    if (first_error) first_error->Release();
+    if (first) rt::com_thunk::host_release(first);
+    if (first_error) rt::com_thunk::host_release(first_error);
     if (FAILED(hr) || !plain) {
         give(blob, plain);
         give(error, plain_error);
         return FAILED(hr) ? hr : S_FALSE;
     }
     std::vector<uint8_t> patched;
-    if (!rewrite_rts0_flags(plain->GetBufferPointer(), plain->GetBufferSize(), flags, patched)) {
+    const void* plain_ptr = rt::com_thunk::host_call_com<3, void*>(plain);
+    const SIZE_T plain_size = rt::com_thunk::host_call_com<4, SIZE_T>(plain);
+    if (!rewrite_rts0_flags(plain_ptr, plain_size, flags, patched)) {
         give(blob, plain);
         give(error, plain_error);
         return S_FALSE;  // a usable blob, but the flags are lost
     }
     ID3DBlob* rewritten = nullptr;
     const HRESULT made = make_blob(std::move(patched), &rewritten);
-    plain->Release();
+    rt::com_thunk::host_release(plain);
     if (FAILED(made)) {
         give(blob, nullptr);
         give(error, plain_error);

@@ -1,6 +1,8 @@
 #include "d3d12_xs_pso_stream.h"
 #include "d3d12_trace.h"
 
+#include <gta6rt/com_thunk.h>
+
 #include "../src/shader_library.h"
 
 #include <atomic>
@@ -242,7 +244,7 @@ void audit_pso_stream(const D3D12_PIPELINE_STATE_STREAM_DESC& desc, HRESULT hr, 
 
 PsoStreamRecord::Payloads::~Payloads() {
     for (ID3D12RootSignature* root : roots)
-        if (root) root->Release();
+        if (root) rt::com_thunk::host_release(root);
 }
 
 std::unique_ptr<PsoStreamRecord> PsoStreamRecord::capture(const D3D12_PIPELINE_STATE_STREAM_DESC& desc, bool console) {
@@ -286,7 +288,7 @@ bool PsoStreamRecord::copy_pointed_data(std::size_t type, std::size_t payload_of
             std::memcpy(&root, payload, sizeof(root));
             if (root) {
                 payloads_->roots.push_back(root);
-                root->AddRef();
+                rt::com_thunk::host_add_ref(root);
             }
             return true;
         }
@@ -377,30 +379,42 @@ DeriveStatus derive_stream(const PsoStreamRecord& base, const unsigned char* rec
 bool attach_pso_record(ID3D12Object* object, std::unique_ptr<PsoStreamRecord> record) {
     if (!object || !record) return false;
     RecordOwner* owner = new RecordOwner(std::move(record));  // one reference: ours
-    if (FAILED(object->SetPrivateDataInterface(kRecordOwnerGuid, owner))) {
+    if (FAILED((rt::com_thunk::host_call_com<5, HRESULT>(object, &kRecordOwnerGuid,
+                                                         static_cast<const IUnknown*>(owner))))) {
         owner->Release();
         return false;
     }
     // The object holds its own reference now; drop ours. The pointer below is for lookups only.
     owner->Release();
     RecordOwner* pointer = owner;
-    return SUCCEEDED(object->SetPrivateData(kRecordPointerGuid, sizeof(pointer), &pointer));
+    return SUCCEEDED((rt::com_thunk::host_call_com<4, HRESULT>(object, &kRecordPointerGuid,
+                                                               UINT(sizeof(pointer)),
+                                                               static_cast<const void*>(&pointer))));
 }
 
 bool share_pso_record(ID3D12Object* source, ID3D12Object* target) {
-    UINT size=sizeof(RecordOwner*);
-    RecordOwner* owner=nullptr;
-    if(!source || !target || FAILED(source->GetPrivateData(kRecordPointerGuid,&size,&owner)) ||
-       size!=sizeof(owner) || !owner) return false;
-    if(FAILED(target->SetPrivateDataInterface(kRecordOwnerGuid,owner))) return false;
-    return SUCCEEDED(target->SetPrivateData(kRecordPointerGuid,sizeof(owner),&owner));
+    UINT size = sizeof(RecordOwner*);
+    RecordOwner* owner = nullptr;
+    if (!source || !target ||
+        FAILED((rt::com_thunk::host_call_com<3, HRESULT>(source, &kRecordPointerGuid, &size,
+                                                         static_cast<void*>(&owner)))) ||
+        size != sizeof(owner) || !owner)
+        return false;
+    if (FAILED((rt::com_thunk::host_call_com<5, HRESULT>(target, &kRecordOwnerGuid,
+                                                         static_cast<const IUnknown*>(owner)))))
+        return false;
+    return SUCCEEDED((rt::com_thunk::host_call_com<4, HRESULT>(target, &kRecordPointerGuid,
+                                                               UINT(sizeof(owner)),
+                                                               static_cast<const void*>(&owner))));
 }
 
 const PsoStreamRecord* find_pso_record(ID3D12Object* object) {
     if (!object) return nullptr;
     UINT size = sizeof(RecordOwner*);
     RecordOwner* owner = nullptr;
-    if (FAILED(object->GetPrivateData(kRecordPointerGuid, &size, &owner)) || size != sizeof(RecordOwner*) || !owner)
+    if (FAILED((rt::com_thunk::host_call_com<3, HRESULT>(object, &kRecordPointerGuid, &size,
+                                                         static_cast<void*>(&owner)))) ||
+        size != sizeof(RecordOwner*) || !owner)
         return nullptr;
     return owner->record();
 }

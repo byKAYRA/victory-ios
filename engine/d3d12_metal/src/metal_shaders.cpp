@@ -68,7 +68,9 @@ MetalShaders::MetalShaders(gpu::Device& device, Config config) : device_(device)
                      config_.fmix32_overlay.c_str(), fmix32_index_ < 0 ? "; that overlay is NOT loaded" : "");
     }
     if (!config_.store.empty()) ::mkdir(config_.store.c_str(), 0755);
+#if !TARGET_OS_IPHONE
     for (unsigned i = 0; i < std::max(1u, config_.builders); ++i) threads_.emplace_back([this] { builder(); });
+#endif
 }
 
 MetalShaders::~MetalShaders() { stop(0); }

@@ -378,6 +378,8 @@ id<MTLLibrary> MetalLibrary::mtl(std::string* error) {
                                         &error_, &secs);
         seconds_ = secs;
         if (!library_ && error_.empty()) error_ = "MSL compile failed";
+        source_.clear();
+        source_.shrink_to_fit();
     }
     if (!library_ && error) *error = error_;
     return library_;

@@ -23,6 +23,7 @@
 #include "d3d12_com.h"
 #include "package_splash.h"
 
+#include <gta6rt/com_thunk.h>
 #include <gta6rt/isa.h>
 #include <gta6rt/os.h>
 
@@ -61,8 +62,8 @@ bool host_serializes_1_2(SerializeFn fn) {
         ID3DBlob* blob = nullptr;
         ID3DBlob* error = nullptr;
         const HRESULT hr = fn(&empty, &blob, &error);
-        if (blob) blob->Release();
-        if (error) error->Release();
+        if (blob) rt::com_thunk::host_release(blob);
+        if (error) rt::com_thunk::host_release(error);
         return SUCCEEDED(hr);
     }();
     return supported;

@@ -13406,6 +13406,14 @@ public:
             live_devices.push_back(&state_);
         }
         const auto& caps = state_.gpu->caps();
+        state_.info.mesh_shader = caps.mesh_shaders;
+        state_.info.sampler_anisotropy = true;
+        state_.info.shader_output_layer = true;
+        state_.info.shader_output_viewport_index = true;
+        state_.info.a8_render_target = true;
+#if !defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE
+        state_.info.texture_compression_bc = true;
+#endif
         std::fprintf(stderr, "[rt] d3d12-metal: %s (%s process): argument buffers tier %u, residency sets %d, "
                              "threadgroup memory %u B, max buffer %llu MiB, working set %llu MiB\n",
                      caps.name.c_str(), caps.process_arch.c_str(), caps.argument_buffers_tier, int(caps.residency_sets),
