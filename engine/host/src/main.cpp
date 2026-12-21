@@ -640,11 +640,14 @@ void seh_capture_context(gta6rt_guest_frame* f, void*) {
     auto* ctx = reinterpret_cast<gta6rt_x64_context*>(f->rcx);
     std::memset(ctx, 0, sizeof(*ctx));
     if (gta6rt_isa_capture_guest_context(ctx) != GTA6RT_OK) {
-        ctx->rax = f->rax; ctx->rcx = f->rcx; ctx->rdx = f->rdx; ctx->rbx = f->rbx;
-        ctx->rsp = f->rsp; ctx->rbp = f->rbp; ctx->rsi = f->rsi; ctx->rdi = f->rdi;
-        ctx->r8 = f->r8;   ctx->r9 = f->r9;   ctx->r10 = f->r10; ctx->r11 = f->r11;
-        ctx->r12 = f->r12; ctx->r13 = f->r13; ctx->r14 = f->r14; ctx->r15 = f->r15;
-        ctx->rip = f->rip;
+        ctx->context_flags = 0x0010000Bu;  // CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER
+        ctx->rax = f->rax;
+        ctx->rcx = f->rcx;
+        ctx->rdx = f->rdx;
+        ctx->r8 = f->r8;
+        ctx->r9 = f->r9;
+        ctx->rsp = f->rsp ? (f->rsp + 8) : 0;
+        if (f->rsp) std::memcpy(&ctx->rip, reinterpret_cast<const void*>(f->rsp), 8);
     }
 }
 
