@@ -78,7 +78,7 @@ public:
                          riid.Data4[2], riid.Data4[3], riid.Data4[4], riid.Data4[5], riid.Data4[6], riid.Data4[7]);
             return E_NOINTERFACE;
         }
-        AddRef();
+        Object::AddRef();
         return S_OK;
     }
 
@@ -135,7 +135,7 @@ public:
     // WKPDID_D3DDebugObjectName is not touched. A null name, which the host runtime faults on, changes nothing.
     HRESULT STDMETHODCALLTYPE SetName(LPCWSTR name) override {
         if (!name) return E_INVALIDARG;
-        return SetPrivateData(kDebugObjectNameW, UINT((std::char_traits<WCHAR>::length(name) + 1) * sizeof(WCHAR)), name);
+        return Object::SetPrivateData(kDebugObjectNameW, UINT((std::char_traits<WCHAR>::length(name) + 1) * sizeof(WCHAR)), name);
     }
 
     // WKPDID_D3DDebugObjectNameW (d3dcommon.h), spelled out so nothing needs dxguid.lib.

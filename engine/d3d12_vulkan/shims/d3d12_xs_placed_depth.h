@@ -18,6 +18,8 @@ class PlacedDepthTexture final
                            ID3D12Pageable, ID3D12Resource> {
 public:
     static constexpr GUID kTag{0x64472a85, 0x967d, 0x46bc, {0x96, 0xaf, 0x68, 0x1f, 0x50, 0x35, 0x64, 0x71}};
+    static constexpr size_t kGuestVtableSlots = 15;
+    static constexpr const char* kGuestVtableLabel = "ID3D12Resource";
 
     PlacedDepthTexture(std::shared_ptr<ID3D12Resource> owner, UINT64 address)
         : owner_(std::move(owner)), address_(address) {
@@ -26,30 +28,38 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
-        if (iid == kVulkanResourceTag) return backing->QueryInterface(iid, out);
+        if (iid == kVulkanResourceTag) return rt::com_thunk::host_qi(backing, iid, out);
         return Object::QueryInterface(iid, out);
     }
-    HRESULT STDMETHODCALLTYPE GetDevice(REFIID iid, void** out) override { return backing->GetDevice(iid, out); }
+    HRESULT STDMETHODCALLTYPE GetDevice(REFIID iid, void** out) override {
+        return rt::com_thunk::host_call_com<7, HRESULT>(backing, &iid, out);
+    }
     D3D12_RESOURCE_DESC* STDMETHODCALLTYPE GetDesc(D3D12_RESOURCE_DESC* rthost_ret) override {
         *rthost_ret = GetDesc();
         return rthost_ret;
     }
-    D3D12_RESOURCE_DESC GetDesc() { return backing->GetDesc(); }
+    D3D12_RESOURCE_DESC GetDesc() {
+        D3D12_RESOURCE_DESC d{};
+        rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(backing, &d);
+        return d;
+    }
     D3D12_GPU_VIRTUAL_ADDRESS STDMETHODCALLTYPE GetGPUVirtualAddress() override { return address_; }
     HRESULT STDMETHODCALLTYPE GetHeapProperties(D3D12_HEAP_PROPERTIES* props, D3D12_HEAP_FLAGS* flags) override {
-        return backing->GetHeapProperties(props, flags);
+        return rt::com_thunk::host_call_com<14, HRESULT>(backing, props, flags);
     }
     HRESULT STDMETHODCALLTYPE Map(UINT index, const D3D12_RANGE* read, void** data) override {
-        return backing->Map(index, read, data);
+        return rt::com_thunk::host_call_com<8, HRESULT>(backing, index, read, data);
     }
-    void STDMETHODCALLTYPE Unmap(UINT index, const D3D12_RANGE* written) override { backing->Unmap(index, written); }
+    void STDMETHODCALLTYPE Unmap(UINT index, const D3D12_RANGE* written) override {
+        rt::com_thunk::host_call_com<9, void>(backing, index, written);
+    }
     HRESULT STDMETHODCALLTYPE WriteToSubresource(UINT index, const D3D12_BOX* box, const void* data,
                                                 UINT row_pitch, UINT depth_pitch) override {
-        return backing->WriteToSubresource(index, box, data, row_pitch, depth_pitch);
+        return rt::com_thunk::host_call_com<12, HRESULT>(backing, index, box, data, row_pitch, depth_pitch);
     }
     HRESULT STDMETHODCALLTYPE ReadFromSubresource(void* data, UINT row_pitch, UINT depth_pitch,
                                                   UINT index, const D3D12_BOX* box) override {
-        return backing->ReadFromSubresource(data, row_pitch, depth_pitch, index, box);
+        return rt::com_thunk::host_call_com<13, HRESULT>(backing, data, row_pitch, depth_pitch, index, box);
     }
 
 private:
@@ -107,12 +117,15 @@ public:
                     ID3D12Resource* resource = nullptr;
                     const HRESULT hr = create_backing(&resource);
                     if (FAILED(hr)) return hr;
-                    owner = {resource, [](ID3D12Resource* r) { r->Release(); }};
+                    owner = {resource, [](ID3D12Resource* r) { rt::com_thunk::host_release(r); }};
                     ranges_.emplace(address, Range{end, desc, optimized, owner, opaque_layout});
                 }
             }
             auto* alias = new PlacedDepthTexture(std::move(owner), address);
-            return d3d12::hand_out(alias, iid, out);
+            const HRESULT hr = d3d12::hand_out(alias, iid, out);
+            if (SUCCEEDED(hr) && out && *out)
+                placed_depth_vtable.store(*reinterpret_cast<const void* const*>(*out), std::memory_order_release);
+            return hr;
         } catch (const std::bad_alloc&) {
             return E_OUTOFMEMORY;
         }

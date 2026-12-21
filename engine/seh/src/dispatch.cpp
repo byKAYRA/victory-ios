@@ -54,7 +54,13 @@ stack_bounds current_stack() {
         uint64_t base, limit;
         memcpy(&base, static_cast<char*>(teb) + 8, 8);
         memcpy(&limit, static_cast<char*>(teb) + 16, 8);
+#if defined(__x86_64__)
         if (limit < base && sp >= limit && sp < base) return {limit, base, true};
+#else
+        // On ARM64 (FEXCore), guest code may run on a separate own_stack whose bounds are
+        // stored in the TEB while host SP is on the pthread stack.
+        if (limit != 0 && limit < base) return {limit, base, true};
+#endif
     }
     pthread_t self = pthread_self();
     const uint64_t hi = reinterpret_cast<uint64_t>(pthread_get_stackaddr_np(self));

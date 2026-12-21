@@ -2822,7 +2822,7 @@ void Encoder::visit(const Cmd& cmd) {
         const TextureCopy& k = c->copy;
         auto* src = static_cast<MetalTexture*>(k.src);
         auto* dst = static_cast<MetalTexture*>(k.dst);
-        if (src->format().bc_decoded != dst->format().bc_decoded &&
+        if ((src->format().bc_decoded || dst->format().bc_decoded) &&
             src->mtl().pixelFormat != dst->mtl().pixelFormat) {
             static std::atomic<int> s_bc_mismatch{0};
             if (s_bc_mismatch.fetch_add(1, std::memory_order_relaxed) < 8)

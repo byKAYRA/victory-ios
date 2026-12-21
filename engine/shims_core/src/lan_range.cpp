@@ -206,6 +206,7 @@ void record_conn_fail() {
     const uint32_t n = state().conn_failures.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n >= 3) {
         state().backoff_until_ms.store(now_ms() + 5000, std::memory_order_relaxed);
+        state().conn_failures.store(0, std::memory_order_relaxed);
     }
 }
 
