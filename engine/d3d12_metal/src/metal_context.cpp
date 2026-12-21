@@ -19,6 +19,9 @@
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 namespace leonida {
 
@@ -613,10 +616,22 @@ MetalQueue::MetalQueue(MetalContext& context, gpu::QueueType type, const char* l
         queue_.reset();
         return;
     }
-    if (release_worker_on() && (worker_stack_ = high_stack())) {
+    if (release_worker_on()) {
         pthread_attr_t attr;
         pthread_attr_init(&attr);
-        pthread_attr_setstack(&attr, worker_stack_, kWorkerStack);
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        pthread_attr_setstacksize(&attr, 2u << 20);
+#else
+        if ((worker_stack_ = high_stack())) {
+            pthread_attr_setstack(&attr, worker_stack_, kWorkerStack);
+        } else {
+            pthread_attr_destroy(&attr);
+            std::fprintf(stderr, "[rt] d3d12-metal: queue %s: no stack above 4 GiB for a release worker; released work "
+                                 "runs on the releasing thread\n", label ? label : "?");
+            context_.holds().attach(this);
+            return;
+        }
+#endif
         pthread_t thread{};
         const int rc = pthread_create(
             &thread, &attr,
@@ -630,14 +645,13 @@ MetalQueue::MetalQueue(MetalContext& context, gpu::QueueType type, const char* l
             std::memcpy(&worker_, &thread, sizeof thread);
             use_worker_ = true;
         } else {
-            munmap(worker_stack_, kWorkerStack);
-            worker_stack_ = nullptr;
+            if (worker_stack_) {
+                munmap(worker_stack_, kWorkerStack);
+                worker_stack_ = nullptr;
+            }
             std::fprintf(stderr, "[rt] d3d12-metal: queue %s: no release worker (error %d); released work runs on the "
                                  "releasing thread\n", label ? label : "?", rc);
         }
-    } else if (release_worker_on()) {
-        std::fprintf(stderr, "[rt] d3d12-metal: queue %s: no stack above 4 GiB for a release worker; released work "
-                             "runs on the releasing thread\n", label ? label : "?");
     }
     context_.holds().attach(this);
 }

@@ -111,7 +111,12 @@ void gdk_frame_trampoline(gta6rt_guest_frame* f, void*) {
     using Fn8 = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
     auto fn = reinterpret_cast<Fn8>(g_gdk_frame_targets[I]);
     const uint64_t* sp = reinterpret_cast<const uint64_t*>(f->rsp);
-    const bool safe_sp = f->rsp && ((f->rsp & 0x3fff) <= (0x4000 - 9 * 8));
+    const void* teb = gta6rt_isa_current_teb();
+    uint64_t stack_base = 0;
+    if (teb) std::memcpy(&stack_base, static_cast<const uint8_t*>(teb) + 0x08, sizeof(stack_base));
+    const bool safe_sp = f->rsp && (stack_base > f->rsp
+                                        ? (f->rsp + 9 * 8 <= stack_base)
+                                        : ((f->rsp & 0x3fff) <= (0x4000 - 9 * 8)));
     const uint64_t a4 = safe_sp ? sp[5] : 0;
     const uint64_t a5 = safe_sp ? sp[6] : 0;
     const uint64_t a6 = safe_sp ? sp[7] : 0;
@@ -148,6 +153,14 @@ extern "C" gta6rt_status gta6rt_shims_gdk_register(void) {
     static std::once_flag once;
     static gta6rt_status result = GTA6RT_OK;
     std::call_once(once, [] {
+        XTaskQueueSetGuestInvoker(
+            [](uint64_t addr) -> bool {
+                uint64_t base = 0;
+                return ::rt::shims::mapped_image_base(addr, base);
+            },
+            [](uint64_t target, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) -> uint64_t {
+                return gta6rt_isa_call_guest4(target, a1, a2, a3, a4);
+            });
         rt::gdk::register_com_classes();
         struct Dll {
             std::vector<std::string> names;

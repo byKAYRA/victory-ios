@@ -10,6 +10,10 @@
 #include <cstdio>
 #include <mutex>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 namespace leonida::dstorage {
 
 inline uint64_t staging_bytes(const dsx::DSTORAGE_REQUEST& r) {
@@ -34,7 +38,11 @@ inline uint64_t staging_bytes(const dsx::DSTORAGE_REQUEST& r) {
 
 class StagingPool {
 public:
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    static constexpr uint64_t limit = 48ull << 20;
+#else
     static constexpr uint64_t limit = 256ull << 20;
+#endif
     // Requests above the shared window run alone. The validated ABI sizes bound
     // one transform to two 1 GiB buffers. No payload is allocated by the pool itself.
     class Lease {

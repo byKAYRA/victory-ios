@@ -237,9 +237,16 @@ int WINAPI send_request(uint64_t request, const char16_t*, uint32_t, void*, uint
         release(r);
         return fail(kErrCannotConnect);
     }
-    try {
-        std::thread([r] { send_failed(r); }).detach();
-    } catch (...) {
+    gta6rt_thread_desc td{};
+    td.fn = [](void* p) { send_failed(static_cast<Handle*>(p)); };
+    td.arg = r;
+    td.name = "winhttp-offline";
+    td.guest = 1;
+    gta6rt_thread* t = nullptr;
+    const gta6rt_status ts = gta6rt_thread_create(&td, &t);
+    if (ts == GTA6RT_OK) {
+        gta6rt_thread_release(t);
+    } else {
         release(r);
         return fail(kErrorNotEnoughMemory);
     }

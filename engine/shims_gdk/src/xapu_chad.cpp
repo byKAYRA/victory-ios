@@ -174,8 +174,9 @@ uint32_t decode(ApuConnection* c, const ApuDecodeCommand& cmd) {
     const uint64_t in = cmd.input, out = cmd.output;
     const uint64_t b = reinterpret_cast<uint64_t>(base);
     if (slot >= kApuSlots || cmd.frames == 0 || cmd.frames > 960 || cmd.packet_bytes == 0 ||
-        cmd.packet_bytes > kInputStride || in < b || in + cmd.packet_bytes > b + kOutputBase || out < b + kOutputBase ||
-        out + cmd.output_bytes > b + kApuBufferSize) {
+        cmd.packet_bytes > kInputStride || in < b || in > b + kOutputBase ||
+        cmd.packet_bytes > (b + kOutputBase - in) || out < b + kOutputBase ||
+        out > b + kApuBufferSize || cmd.output_bytes > (b + kApuBufferSize - out)) {
         log_once(1, "[rt] xapu: decode command outside the shared buffer (slot %ld, %ld bytes): no PCM\n", long(slot),
                  long(cmd.packet_bytes));
         return 0;
@@ -326,7 +327,9 @@ HRESULT __stdcall XApuEnqueueCommand(void* handle, const uint32_t* command, uint
             r.value = decode(c, cmd);
             post = true;
         } else {
-            log_once(5, "[rt] xapu: Opus decode (command 3) off (GTA6RT_AUDIO=off): no result, the voice stays silent\n");
+            log_once(5, "[rt] xapu: Opus decode (command 3) off (GTA6RT_AUDIO=off): posting zero result so stream slot recycles\n");
+            r.value = 0;
+            post = true;
         }
     } else if (command[0] == 1 || command[0] == 2 || command[0] == 5) {
         if (command[1] < kApuSlots) {

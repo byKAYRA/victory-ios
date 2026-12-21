@@ -31,7 +31,16 @@ namespace rt::lan_range {
 namespace {
 
 constexpr uint64_t kBlockSize = 256ull * 1024ull;
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+constexpr uint64_t kMaxCoalesceBlocks = 4;   // 1 MiB max per Range GET on iOS
+#else
 constexpr uint64_t kMaxCoalesceBlocks = 16;  // 4 MiB max per Range GET
+#endif
+constexpr size_t kMaxHttpBodyBytes = 16u << 20;
+constexpr int64_t kNegativeCacheTtlMs = 30000;
 constexpr size_t kFastFdCap = 1024;
 constexpr size_t kMaxIdleSockets = 8;
 constexpr size_t kBitmapHeaderBytes = 24;
@@ -165,7 +174,9 @@ struct State {
     std::mutex reg_mu;
     std::unordered_map<std::string, StubFile*> by_rel;
     std::unordered_map<uint64_t, StubFile*> by_inode;
-    std::unordered_set<std::string> missing_404;
+    std::unordered_map<std::string, int64_t> missing_404;
+    std::unordered_set<std::string> materializing;
+    std::condition_variable mat_cv;
     std::atomic<StubFile*> fast_fd[kFastFdCap]{};
     std::unordered_map<int, StubFile*> slow_fd;
     std::atomic<bool> has_stubs{false};
@@ -405,6 +416,10 @@ bool do_http(const char* method, const std::string& rel, bool has_range, uint64_
             return true;
         }
 
+        if (resp.content_length > kMaxHttpBodyBytes) {
+            return_socket(fd, false);
+            return false;
+        }
         const size_t want = static_cast<size_t>(resp.content_length);
         resp.body.resize(want);
         const size_t have = std::min(want, hdr_buf.size() - body_off);
@@ -613,6 +628,9 @@ void fetch_blocks(StubFile& stub, uint64_t first_block, uint64_t last_block) {
         uint64_t run_end = 0;
         {
             std::unique_lock lock(stub.mu);
+            if (in_backoff()) {
+                return;
+            }
             while (b <= last_block) {
                 if (stub.bit_get(b)) {
                     ++b;
@@ -620,6 +638,7 @@ void fetch_blocks(StubFile& stub, uint64_t first_block, uint64_t last_block) {
                 }
                 if (stub.inflight.count(b)) {
                     stub.cv.wait(lock, [&]() { return !stub.inflight.count(b); });
+                    if (in_backoff()) return;
                     continue;
                 }
                 break;
@@ -756,14 +775,22 @@ void on_close_fd(int fd) {
 
 void ensure_range_fd(int fd, uint64_t offset, size_t bytes) {
     if (bytes == 0 || fd < 0) return;
+    const int saved_errno = errno;
     StubFile* stub = stub_for_fd(fd);
-    if (!stub || offset >= stub->orig_size) return;
+    if (!stub || offset >= stub->orig_size) {
+        errno = saved_errno;
+        return;
+    }
     const uint64_t clamped_end = std::min<uint64_t>(stub->orig_size, offset + static_cast<uint64_t>(bytes));
-    if (clamped_end <= stub->prefix_len) return;
+    if (clamped_end <= stub->prefix_len) {
+        errno = saved_errno;
+        return;
+    }
     const uint64_t eff_start = std::max<uint64_t>(offset, stub->prefix_len);
     const uint64_t first_block = eff_start / kBlockSize;
     const uint64_t last_block = (clamped_end - 1) / kBlockSize;
     fetch_blocks(*stub, first_block, last_block);
+    errno = saved_errno;
 }
 
 bool try_materialize_missing(const std::string& rel, const std::string& game_dir, std::string& out_host_path) {
@@ -772,51 +799,77 @@ bool try_materialize_missing(const std::string& rel, const std::string& game_dir
     if (!st.active || should_skip_missing_probe(rel)) return false;
     const std::string lo = lower_ascii_str(rel);
     {
-        std::lock_guard lock(st.reg_mu);
-        if (st.missing_404.count(lo)) return false;
+        std::unique_lock lock(st.reg_mu);
+        st.mat_cv.wait(lock, [&]() { return st.materializing.count(lo) == 0; });
+        if (auto m = st.missing_404.find(lo); m != st.missing_404.end()) {
+            if (now_ms() < m->second) return false;
+            st.missing_404.erase(m);
+        }
         auto it = st.by_rel.find(lo);
         if (it != st.by_rel.end()) {
             out_host_path = it->second->host_path;
             return true;
         }
+        st.materializing.insert(lo);
     }
+    struct MatGuard {
+        State& st;
+        const std::string& lo;
+        ~MatGuard() {
+            std::lock_guard lock(st.reg_mu);
+            st.materializing.erase(lo);
+            st.mat_cv.notify_all();
+        }
+    } guard{st, lo};
+
     HttpResp resp;
     if (!do_http("HEAD", rel, false, 0, 0, resp, true)) return false;
     if (resp.status == 404) {
         std::lock_guard lock(st.reg_mu);
-        st.missing_404.insert(lo);
+        st.missing_404[lo] = now_ms() + kNegativeCacheTtlMs;
         return false;
     }
     if (resp.status != 200 || !resp.has_content_length) return false;
     const uint64_t orig_size = resp.content_length;
     const std::string dst = game_dir + "/" + rel;
+    const std::string tmp = dst + ".lanpart";
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(dst).parent_path(), ec);
-    int fd = ::open(dst.c_str(), O_RDWR | O_CREAT | O_EXCL, 0644);
-    if (fd >= 0) {
+    struct stat existing{};
+    if (::stat(dst.c_str(), &existing) != 0) {
+        int fd = ::open(tmp.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) return false;
         if (::ftruncate(fd, static_cast<off_t>(orig_size)) != 0) {
             const int e = errno;
             ::close(fd);
-            ::unlink(dst.c_str());
+            ::unlink(tmp.c_str());
             log_err_limited("ftruncate missing file failed " + rel + " errno=" + std::to_string(e));
             return false;
         }
         ::close(fd);
-    } else if (errno != EEXIST) {
-        return false;
-    }
-    {
-        std::lock_guard lock(st.reg_mu);
-        register_stub_locked(rel, orig_size, 0);
-        if (!st.cache_dir.empty()) {
-            std::error_code mkec;
-            std::filesystem::create_directories(st.cache_dir, mkec);
-            std::ofstream out(st.cache_dir + "/lan_extra_stubs.tsv", std::ios::app);
-            if (out) out << rel << "\t" << orig_size << "\t0\n";
+        if (::rename(tmp.c_str(), dst.c_str()) != 0) {
+            ::unlink(tmp.c_str());
+            if (::stat(dst.c_str(), &existing) != 0) return false;
         }
     }
-    std::fprintf(stderr, "[lan-range] materialized sparse: %s (%llu bytes)\n",
-                 rel.c_str(), static_cast<unsigned long long>(orig_size));
+    bool added = false;
+    {
+        std::lock_guard lock(st.reg_mu);
+        if (!st.by_rel.count(lo)) {
+            register_stub_locked(rel, orig_size, 0);
+            added = st.by_rel.count(lo) > 0;
+            if (added && !st.cache_dir.empty()) {
+                std::error_code mkec;
+                std::filesystem::create_directories(st.cache_dir, mkec);
+                std::ofstream out(st.cache_dir + "/lan_extra_stubs.tsv", std::ios::app);
+                if (out) out << rel << "\t" << orig_size << "\t0\n";
+            }
+        }
+    }
+    if (added) {
+        std::fprintf(stderr, "[lan-range] materialized sparse: %s (%llu bytes)\n",
+                     rel.c_str(), static_cast<unsigned long long>(orig_size));
+    }
     out_host_path = dst;
     return true;
 }

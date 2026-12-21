@@ -14,6 +14,7 @@ $end_info$
 
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 
 namespace FEXCore {
 struct GuestToHostMap;
@@ -129,6 +130,7 @@ public:
   virtual void OnCodeBufferAllocated(const std::shared_ptr<CodeBuffer>&) {};
 
 private:
+  std::mutex LatestMutex;
   fextl::shared_ptr<CodeBuffer> Latest;
 
   fextl::shared_ptr<CodeBuffer> AllocateNew(size_t Size);

@@ -107,7 +107,7 @@ inline const void* make_slot_thunk_locked(const void* target, const char* name) 
     desc.kind = GTA6RT_THUNK_FRAME;
     desc.fn = reinterpret_cast<const void*>(&com_thunk_trampoline);
     desc.user = const_cast<void*>(target);
-    desc.debug_name = name ? strdup(name) : strdup("com");
+    desc.debug_name = name ? name : "com";
     gta6rt_gva addr = 0;
     const gta6rt_status st = gta6rt_isa_make_thunk(&desc, &addr);
     if (st != GTA6RT_OK) {
@@ -154,7 +154,7 @@ inline const void* make_typed_thunk(gta6rt_frame_handler fn, void* user, const c
     desc.kind = GTA6RT_THUNK_FRAME;
     desc.fn = reinterpret_cast<const void*>(fn);
     desc.user = user;
-    desc.debug_name = name ? strdup(name) : strdup("com_typed");
+    desc.debug_name = name ? name : "com_typed";
     gta6rt_gva addr = 0;
     const gta6rt_status st = gta6rt_isa_make_thunk(&desc, &addr);
     if (st != GTA6RT_OK) {
@@ -167,9 +167,8 @@ inline const void* make_typed_thunk(gta6rt_frame_handler fn, void* user, const c
     return thunk_ptr;
 }
 
-inline const void* const* wrap_vtable(const void* const* raw, size_t count, const char* label) {
+inline const void* const* wrap_vtable_locked(const void* const* raw, size_t count, const char* label) {
     if (!raw) return nullptr;
-    std::lock_guard<std::mutex> lock(detail::mutex());
     auto& cache = detail::vtable_cache();
     if (auto it = cache.find(raw); it != cache.end()) return it->second;
     auto* out = new const void*[count]{};
@@ -188,6 +187,12 @@ inline const void* const* wrap_vtable(const void* const* raw, size_t count, cons
     return out;
 }
 
+inline const void* const* wrap_vtable(const void* const* raw, size_t count, const char* label) {
+    if (!raw) return nullptr;
+    std::lock_guard<std::mutex> lock(detail::mutex());
+    return wrap_vtable_locked(raw, count, label);
+}
+
 inline void wrap_vtable_inplace(void** table, size_t count, const char* label) {
     if (!table) return;
     std::lock_guard<std::mutex> lock(detail::mutex());
@@ -204,14 +209,12 @@ inline void wrap_vtable_inplace(void** table, size_t count, const char* label) {
 
 inline void patch_object_vtable(void* obj, size_t count, const char* label) {
     if (!obj) return;
+    std::lock_guard<std::mutex> lock(detail::mutex());
     auto** slot = reinterpret_cast<const void* const**>(obj);
     const void* const* raw = *slot;
     if (!raw) return;
-    {
-        std::lock_guard<std::mutex> lock(detail::mutex());
-        if (count > 0 && raw[0] && detail::thunk_to_host().count(raw[0])) return;
-    }
-    *slot = wrap_vtable(raw, count, label);
+    if (count > 0 && raw[0] && detail::thunk_to_host().count(raw[0])) return;
+    *slot = wrap_vtable_locked(raw, count, label);
 }
 
 template <size_t N>

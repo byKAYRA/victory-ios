@@ -21524,8 +21524,13 @@ public:
             opts->RasterizerDesc2Supported = FALSE;
             opts->NarrowQuadrilateralLinesSupported = FALSE;
             opts->AnisoFilterWithPointMipSupported = state_.info.sampler_anisotropy ? TRUE : FALSE;
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+            opts->MaxSamplerDescriptorHeapSize = 1024;
+            opts->MaxSamplerDescriptorHeapSizeWithStaticSamplers = 1024;
+#else
             opts->MaxSamplerDescriptorHeapSize = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE;
             opts->MaxSamplerDescriptorHeapSizeWithStaticSamplers = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE;
+#endif
             opts->MaxViewDescriptorHeapSize = D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_2;
             opts->ComputeOnlyCustomHeapSupported = FALSE;
             return d3d12_trace::result(method, S_OK);

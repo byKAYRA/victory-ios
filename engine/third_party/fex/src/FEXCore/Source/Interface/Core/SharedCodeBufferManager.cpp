@@ -16,12 +16,14 @@
 
 namespace FEXCore::CPU {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 64;
+static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 32;
+// Keep iOS rollover bounded inside the 4 GiB RAM Jetsam budget and scarce low VA.
+static constexpr size_t MAX_CODE_SIZE = 1024 * 1024 * 64;
 #else
 static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 16;
-#endif
 // We don't want to move above 128MB atm because that means we will have to encode longer jumps
 static constexpr size_t MAX_CODE_SIZE = 1024 * 1024 * 128;
+#endif
 
 CodeBuffer::CodeBuffer(size_t Size, bool ShouldBeNamed)
   : AllocatedSize(Size) {
@@ -100,6 +102,7 @@ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::AllocateNew(size_t Size) 
 }
 
 fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::GetLatest() {
+  std::lock_guard<std::mutex> Lock(LatestMutex);
   if (!Latest) {
     AllocateNew(INITIAL_CODE_SIZE);
   }
@@ -107,17 +110,19 @@ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::GetLatest() {
 }
 
 fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::StartLargerCodeBuffer() {
+  std::lock_guard<std::mutex> Lock(LatestMutex);
   if (!Latest) {
     // Allocate initial CodeBuffer and return it
-    return GetLatest();
+    return AllocateNew(INITIAL_CODE_SIZE);
   }
 
-  auto NewCodeBufferSize = GetLatest()->TotalAllocationSize();
+  auto NewCodeBufferSize = Latest->TotalAllocationSize();
   NewCodeBufferSize = std::min<size_t>(NewCodeBufferSize * 2, MAX_CODE_SIZE);
   return AllocateNew(NewCodeBufferSize);
 }
 
 fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::StartMaximalCodeBuffer() {
+  std::lock_guard<std::mutex> Lock(LatestMutex);
   return AllocateNew(MAX_CODE_SIZE);
 }
 } // namespace FEXCore::CPU

@@ -101,6 +101,20 @@ ReturnClass classify(const std::string& dll, const std::string& name) {
         if (name == "DStorageGetFactory") return ReturnClass::HResult;
     } else if (is_audio_hal_hresult(dll, name)) {
         return ReturnClass::HResult;
+    } else if (dll == "rpcrt4.dll") {
+        if (name == "UuidCreate" || name == "UuidCreateSequential" || name == "UuidFromStringA" ||
+            name == "UuidFromStringW" || name == "UuidToStringA" || name == "UuidToStringW" ||
+            name == "RpcStringFreeA" || name == "RpcStringFreeW")
+            return ReturnClass::RpcStatus;
+    } else if (dll == "ws2_32.dll") {
+        if (name == "getaddrinfo" || name == "GetAddrInfoW" || name == "GetAddrInfoExW" || name == "getnameinfo" ||
+            name == "GetNameInfoW")
+            return ReturnClass::EaiFail;
+        if (starts_with(name, "WSA") && name != "WSAGetLastError" && name != "WSASetLastError" &&
+            name != "WSACloseEvent" && name != "WSAResetEvent" && name != "WSASetEvent" &&
+            name != "WSAWaitForMultipleEvents")
+            return ReturnClass::SocketError;
+        if (name == "ConnectEx" || name == "AcceptEx") return ReturnClass::Other;
     } else if (dll == "xgameruntime.dll") {
         if (name == "XGameRuntimeInitialize" || name == "XGameEventWrite") return ReturnClass::HResult;
         for (const char* n : kNotHResult)
@@ -136,21 +150,48 @@ const char* policy_effect(UnimplementedPolicy policy, ReturnClass cls) {
     switch (cls) {
     case ReturnClass::HResult: return "policy fail: returns E_NOTIMPL, last error 120 ERROR_CALL_NOT_IMPLEMENTED";
     case ReturnClass::Errno: return "policy fail: returns EINVAL (errno_t), last error 120 ERROR_CALL_NOT_IMPLEMENTED";
+    case ReturnClass::SocketError: return "policy fail: returns SOCKET_ERROR (-1), last error 120 ERROR_CALL_NOT_IMPLEMENTED";
+    case ReturnClass::EaiFail: return "policy fail: returns EAI_FAIL (11001), last error 120 ERROR_CALL_NOT_IMPLEMENTED";
+    case ReturnClass::RpcStatus: return "policy fail: returns RPC_S_CANNOT_SUPPORT (1764), last error 120 ERROR_CALL_NOT_IMPLEMENTED";
     case ReturnClass::Other: break;
     }
     return "policy fail: returns 0 (NULL/FALSE), last error 120 ERROR_CALL_NOT_IMPLEMENTED";
 }
 
 const char* class_name(ReturnClass cls) {
-    return cls == ReturnClass::HResult ? "hresult" : cls == ReturnClass::Errno ? "errno_t" : "other";
+    switch (cls) {
+    case ReturnClass::HResult: return "hresult";
+    case ReturnClass::Errno: return "errno_t";
+    case ReturnClass::SocketError: return "socket_error";
+    case ReturnClass::EaiFail: return "eai_fail";
+    case ReturnClass::RpcStatus: return "rpc_status";
+    case ReturnClass::Other: break;
+    }
+    return "other";
 }
 
 uint64_t fail_value(ReturnClass cls) {
-    return cls == ReturnClass::HResult ? kENotImpl : cls == ReturnClass::Errno ? kEinval : 0;
+    switch (cls) {
+    case ReturnClass::HResult: return kENotImpl;
+    case ReturnClass::Errno: return kEinval;
+    case ReturnClass::SocketError: return static_cast<uint64_t>(int64_t(-1));
+    case ReturnClass::EaiFail: return kEaiFail;
+    case ReturnClass::RpcStatus: return kRpcCannotSupport;
+    case ReturnClass::Other: break;
+    }
+    return 0;
 }
 
 const char* fail_value_name(ReturnClass cls) {
-    return cls == ReturnClass::HResult ? "E_NOTIMPL" : cls == ReturnClass::Errno ? "EINVAL" : "0";
+    switch (cls) {
+    case ReturnClass::HResult: return "E_NOTIMPL";
+    case ReturnClass::Errno: return "EINVAL";
+    case ReturnClass::SocketError: return "SOCKET_ERROR";
+    case ReturnClass::EaiFail: return "EAI_FAIL";
+    case ReturnClass::RpcStatus: return "RPC_S_CANNOT_SUPPORT";
+    case ReturnClass::Other: break;
+    }
+    return "0";
 }
 
 void unimplemented_frame(gta6rt_guest_frame* f, void* user) {

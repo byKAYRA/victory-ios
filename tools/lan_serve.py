@@ -227,6 +227,7 @@ class SyncHandler(http.server.SimpleHTTPRequestHandler):
                 while remaining > 0:
                     chunk = f.read(min(remaining, 256 * 1024))
                     if not chunk:
+                        self.close_connection = True
                         break
                     self.wfile.write(chunk)
                     remaining -= len(chunk)

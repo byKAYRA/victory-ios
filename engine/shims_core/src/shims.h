@@ -50,9 +50,11 @@ size_t count_rows(const std::string& dll_lower);
 size_t total_rows();
 
 enum class UnimplementedPolicy { Log, Fail, Stop };
-enum class ReturnClass { HResult, Errno, Other };
+enum class ReturnClass { HResult, Errno, SocketError, EaiFail, RpcStatus, Other };
 inline constexpr uint32_t kEinval = 22;
 inline constexpr uint32_t kENotImpl = 0x80004001u;
+inline constexpr uint32_t kEaiFail = 11001u;
+inline constexpr uint32_t kRpcCannotSupport = 1764u;
 
 UnimplementedPolicy parse_unimplemented_policy(const char* text, bool* valid = nullptr);
 UnimplementedPolicy unimplemented_policy();

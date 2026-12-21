@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include "JITAllocator.h"
 
 #include <mach/mach.h>
@@ -1001,16 +1002,16 @@ typedef struct {
 static pthread_mutex_t g_ios_jit_mu = PTHREAD_MUTEX_INITIALIZER;
 static ios_jit_map_entry_t g_ios_jit_maps[IOS_JIT_MAX_REGIONS];
 static size_t g_ios_jit_map_count = 0;
-static bool g_ios_jit_detached = false;
+static _Atomic bool g_ios_jit_detached = false;
 
 void *ios_jit_alloc_rx_rw(size_t size, void **out_rw) {
     size = align_to_page(size);
     if (!size) return NULL;
     mach_port_t task = mach_task_self();
 
-    void *rx_ptr = g_ios_jit_detached ? NULL : jit26_prepare_region(NULL, size);
+    void *rx_ptr = atomic_load(&g_ios_jit_detached) ? NULL : jit26_prepare_region(NULL, size);
     if (!rx_ptr) {
-        g_ios_jit_detached = true;
+        jit_log("ios_jit_alloc_rx_rw: jit26_prepare_region returned NULL for size=0x%zx (trying fallback without latching detached)", size);
         JITRegion *reg = jit_region_create(size);
         if (!reg) return NULL;
         rx_ptr = reg->rx_ptr;

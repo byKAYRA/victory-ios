@@ -833,6 +833,8 @@ Resume gta6rt_fex_exception_c(FEXCore::Core::CpuStateFrame* frame) {
     } else {
         record_from_sync_fault(ft, &rec);
     }
+    uint64_t avx_high_saved[16][2];
+    memcpy(avx_high_saved, ft->frame->State.avx_high, sizeof avx_high_saved);
     alignas(16) gta6rt_x64_context ctx;
     state_to_context(ft, &ctx);
     bool handled = false;
@@ -869,6 +871,7 @@ Resume gta6rt_fex_exception_c(FEXCore::Core::CpuStateFrame* frame) {
         abort();
     }
     context_to_state(ft, &ctx);
+    memcpy(ft->frame->State.avx_high, avx_high_saved, sizeof avx_high_saved);
     set_fpcr(guest_fpcr(ft));
     return {g_cfg.AbsoluteLoopTopAddressFillSRA, frame->ReturningStackLocation};
 }

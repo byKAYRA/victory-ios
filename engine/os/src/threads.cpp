@@ -351,18 +351,16 @@ gta6rt_status gta6rt_thread_adopt_current(int guest, gta6rt_thread** out) {
         t->adopted = true;
         t->started = true;
         fill_stack_bounds(t);
-    if (t->guest) {
-        stack_t ss{};
-        ss.ss_size = 256 * 1024;
-        ss.ss_sp = mmap(nullptr, ss.ss_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        if (ss.ss_sp != MAP_FAILED) sigaltstack(&ss, nullptr);
-    }
         t_self = t;
         pthread_once(&g_key_once, make_key);
         pthread_setspecific(g_key, t);
     }
     if (guest && !t->guest) {
         t->guest = true;
+        stack_t ss{};
+        ss.ss_size = 256 * 1024;
+        ss.ss_sp = mmap(nullptr, ss.ss_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (ss.ss_sp != MAP_FAILED) sigaltstack(&ss, nullptr);
         run_start_hooks(t);
     }
     if (out) {

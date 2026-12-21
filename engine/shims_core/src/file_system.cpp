@@ -102,6 +102,7 @@ DWORD win_error(int e) {
     case ENOSPC: return 112;
     case ENAMETOOLONG: return 206;
     case EBUSY: return 32;
+    case EFAULT: return 998;
     default: return 31;
     }
 }

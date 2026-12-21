@@ -751,7 +751,7 @@ HRESULT host_adapter(ID3D12Device* real, REFIID riid, void** out) {
     HRESULT hr = create_factory(__uuidof(IDXGIFactory4), reinterpret_cast<void**>(&factory));
     if (FAILED(hr) || !factory) return FAILED(hr) ? hr : DXGI_ERROR_NOT_FOUND;
     hr = factory->EnumAdapterByLuid(real->GetAdapterLuid(), riid, out);
-    factory->Release();
+    rt::com_thunk::host_release(factory);
     return hr;
 }
 
@@ -4918,8 +4918,8 @@ HRESULT proxy_create_command_list_x(DeviceProxy* self, std::uint64_t desc_word, 
         return S_OK;
     }
     void* asked = nullptr;
-    if (SUCCEEDED(unknown->QueryInterface(*riid, &asked)) && asked) {
-        unknown->Release();
+    if (SUCCEEDED(rt::com_thunk::host_qi(unknown, *riid, &asked)) && asked) {
+        rt::com_thunk::host_release(unknown);
         *out = asked;
         return S_OK;
     }
@@ -5245,11 +5245,11 @@ HRESULT proxy_open_shared_handle(DeviceProxy* self, std::uint64_t handle, const 
     HRESULT hr = self->real->OpenSharedHandle(shared, *riid, &opened);
     if (FAILED(hr) || !opened) return FAILED(hr) ? hr : E_FAIL;
     void* fence = nullptr;
-    if (FAILED(static_cast<IUnknown*>(opened)->QueryInterface(__uuidof(ID3D12Fence), &fence)) || !fence) {
+    if (FAILED(rt::com_thunk::host_qi(opened, __uuidof(ID3D12Fence), &fence)) || !fence) {
         *out = opened;  // not a fence
         return hr;
     }
-    static_cast<IUnknown*>(opened)->Release();
+    rt::com_thunk::host_release(opened);
     return wrap_child<ChildKind::fence>(static_cast<IUnknown*>(fence), self, riid, out);
 }
 
@@ -5435,7 +5435,7 @@ HRESULT proxy_create_descriptor_heap(DeviceProxy* self, const D3D12_DESCRIPTOR_H
                                 self->real, desc, static_cast<D3D12_GPU_VIRTUAL_ADDRESS>(addr), byte_size,
                                 __uuidof(ID3D12DescriptorHeap), &in_backing)) &&
                             in_backing) {
-                            heap->Release();
+                            rt::com_thunk::host_release(heap);
                             heap = static_cast<ID3D12DescriptorHeap*>(in_backing);
                             real_cpu_start = addr;
                             static std::atomic<bool> logged{false};
@@ -5470,7 +5470,7 @@ HRESULT proxy_create_descriptor_heap(DeviceProxy* self, const D3D12_DESCRIPTOR_H
                          static_cast<unsigned long>(hr));
     }
     if (FAILED(hr)) {
-        heap->Release();
+        rt::com_thunk::host_release(heap);
         if (custom_cpu_start && free_fn)
             free_fn(reinterpret_cast<void*>(custom_cpu_start), kXmemDescriptorHeapAttributes);
     }
