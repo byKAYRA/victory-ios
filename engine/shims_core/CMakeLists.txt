@@ -14,6 +14,7 @@ set(SHIMS_CORE_SOURCES
   src/k32_misc.cpp
   src/process.cpp
   src/file_system.cpp
+  src/lan_range.cpp
   src/console_registry.cpp
   src/bcrypt_rng.cpp
   src/com_shim.cpp

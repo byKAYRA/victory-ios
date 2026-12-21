@@ -1401,6 +1401,15 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_METAL_MACHINE_GUARD_MB", "0");
     ios_set_env("GTA6RT_FEX_TSO", "0");
     ios_set_env("GTA6RT_SOURCE_ROOT", package_dir);
+    if (const char* lan_url = getenv("GTA6RT_LAN_URL"); lan_url && *lan_url) {
+        const std::string lan_cache = std::string(run_dir) + "/lan_cache";
+        const std::string lan_stubs = std::string(run_dir) + "/lan_stubs.tsv";
+        ios_set_env("GTA6RT_LAN_GAME_DIR", package_dir);
+        ios_set_env("GTA6RT_LAN_CACHE_DIR", lan_cache.c_str());
+        ios_set_env("GTA6RT_LAN_STUBS", lan_stubs.c_str());
+        ios_set_env("LEONIDA_DSTORAGE_NOCACHE", "0");
+        fprintf(stderr, "[gta6rt_ios_launch] lan range cache enabled: %s\n", lan_url);
+    }
     {
         const std::string shader_manifest = std::string(package_dir) + "/shaders/manifest.tsv";
         struct stat mst{};

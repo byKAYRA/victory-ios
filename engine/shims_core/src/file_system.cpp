@@ -40,6 +40,7 @@
 #include <gta6rt/os.h>
 
 #include "file_system.h"
+#include "lan_range.h"
 #include "k32_shared.h"
 #include "shims.h"
 #include "util.h"
@@ -406,8 +407,23 @@ Target read_target(const std::string& guest) {
         }
     }
     if (deleted(r.overlay, p.parts)) return fail(2);
+    const Resolved res = resolve(r.game, p.parts);
+    if (!res.exists && p.drive == Drive::Game && lan_range::enabled()) {
+        std::string rel;
+        for (size_t i = 0; i < p.parts.size(); ++i) {
+            if (i) rel.push_back('/');
+            rel += p.parts[i];
+        }
+        std::string materialized;
+        if (lan_range::try_materialize_missing(rel, r.game, materialized)) {
+            forget_dir_cache(std::filesystem::path(materialized).parent_path().string());
+            Target t;
+            t.path = materialized;
+            return t;
+        }
+    }
     Target t;
-    t.path = resolve(r.game, p.parts).path;
+    t.path = res.path;
     return t;
 }
 
@@ -511,7 +527,10 @@ void close_file(void* p) {
         std::lock_guard lock(g_files_mutex);
         g_files.erase(f);
     }
-    if (f->fd >= 0) ::close(f->fd);
+    if (f->fd >= 0) {
+        lan_range::on_close_fd(f->fd);
+        ::close(f->fd);
+    }
     if (f->delete_on_close) ::unlink(f->path.c_str());
     delete f;
 }
@@ -548,6 +567,10 @@ FileRef file_ref(HANDLE h) {
 int WINAPI file_native_fd(HANDLE h) {
     const FileRef rf = file_ref(h);
     return rf.core && !rf.core->is_dir ? rf.core->fd : -1;
+}
+
+void WINAPI lan_ensure_range_shim(int fd, uint64_t offset, size_t bytes) {
+    lan_range::ensure_range_fd(fd, offset, bytes);
 }
 
 BOOL foreign_unavailable() {
@@ -608,6 +631,7 @@ HANDLE open_host_file(const std::string& path, DWORD access, DWORD disposition, 
         gta6rt_last_error_set(win_error(errno));
         return INVALID_HANDLE_VALUE;
     }
+    if (!wants_write) lan_range::on_open_fd(fd, path);
     auto* f = new FileObj;
     f->fd = fd;
     f->path = path;
@@ -712,6 +736,7 @@ BOOL WINAPI read_file(HANDLE h, void* buffer, DWORD bytes, DWORD* read, Overlapp
         lock.lock();
         offset = f->pos;
     }
+    if (bytes > 0) lan_range::ensure_range_fd(f->fd, offset, bytes);
     size_t total = 0;
     while (total < bytes) {
         const ssize_t n = ::pread(f->fd, static_cast<char*>(buffer) + total, bytes - total, static_cast<off_t>(offset + total));
@@ -815,6 +840,7 @@ BOOL WINAPI read_file_ex(HANDLE h, void* buffer, DWORD bytes, OverlappedLayout* 
         return FALSE;
     }
     const uint64_t offset = (static_cast<uint64_t>(ov->OffsetHigh) << 32) | ov->Offset;
+    if (bytes > 0) lan_range::ensure_range_fd(f->fd, offset, bytes);
     size_t total = 0;
     DWORD error = 0;
     while (total < bytes) {
@@ -859,6 +885,7 @@ BOOL WINAPI read_file_scatter(HANDLE h, FILE_SEGMENT_ELEMENT* segments, DWORD by
         return FALSE;
     }
     const uint64_t offset = (static_cast<uint64_t>(ov->OffsetHigh) << 32) | ov->Offset;
+    if (bytes > 0) lan_range::ensure_range_fd(f->fd, offset, bytes);
     size_t total = 0;
     bool eof = false;
     for (DWORD i = 0; i < bytes / kPage && !eof; ++i) {
@@ -1855,6 +1882,7 @@ using namespace rt::fs;
 
 SHIM_TABLE(file_system,
     SHIM("gta6rt.internal", "FileNativeFd", file_native_fd),
+    SHIM("gta6rt.internal", "LanEnsureRange", lan_ensure_range_shim),
     F("CreateFileA", create_file_a), F("CreateFileW", create_file_w), F("CreateFile2", create_file2),
     F("ReadFile", read_file), F("ReadFileEx", read_file_ex), F("ReadFileScatter", read_file_scatter),
     F("WriteFile", write_file), F("GetFileSizeEx", get_file_size_ex), F("GetFileSize", get_file_size),

@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Tiny read-only LAN HTTP server for syncing D:\\6_ios_menu directly to VictoryiOS over Wi-Fi.
+"""Read-only LAN HTTP/1.1 server for VictoryiOS.
 
-Never uploads anything to the internet. Serves only the chosen local folder on your LAN.
-Usage:
-  python tools/lan_serve.py --dir "D:\\6_ios_menu" --port 8765
+Serves:
+  - GET /manifest.json     incremental manifest of --dir (default D:\\6_ios_menu)
+  - GET /<rel>             files inside --dir (Wi-Fi Sync)
+  - HEAD /raw/<rel>        existence & original size inside --raw-dir (default D:\\6\\GTA6.Xbox.v1.0.2.1)
+  - GET /raw/<rel>         byte-range reads (HTTP 206) for sparse RPF/TTPF stubs
+
+Never uploads anything to the internet. Strictly read-only on your local LAN.
 """
 from __future__ import annotations
 
@@ -13,9 +17,14 @@ import http.server
 import json
 import os
 import posixpath
+import re
 import socket
+import threading
+import time
 import urllib.parse
 from pathlib import Path
+
+RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 
 def local_ips() -> list[str]:
@@ -43,7 +52,7 @@ def build_manifest(root: Path) -> dict:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames.sort()
         for fn in sorted(filenames):
-            if fn.endswith(".tmp"):
+            if fn.endswith(".tmp") or fn == "lan_range_trace.log":
                 continue
             fp = Path(dirpath) / fn
             if not fp.is_file():
@@ -63,13 +72,192 @@ def build_manifest(root: Path) -> dict:
     return {"version": 1, "files": files}
 
 
+class RawStore:
+    def __init__(self, root: Path | None, trace_path: Path):
+        self.root = root.resolve() if root and root.is_dir() else None
+        self.trace_path = trace_path
+        self._lock = threading.Lock()
+        self._dir_cache: dict[Path, dict[str, str]] = {}
+        self._file_bytes: dict[str, int] = {}
+        self._total_bytes = 0
+        self._total_reqs = 0
+        self._last_log_t = 0.0
+
+    def resolve_file(self, rel: str) -> tuple[Path, str] | None:
+        if not self.root:
+            return None
+        clean = posixpath.normpath("/" + rel.replace("\\", "/")).lstrip("/")
+        if not clean or clean == "." or clean.startswith("..") or "/../" in f"/{clean}/":
+            return None
+        parts = [p for p in clean.split("/") if p and p != "."]
+        if not parts:
+            return None
+        cur = self.root
+        actual_parts: list[str] = []
+        for part in parts:
+            cand = cur / part
+            if cand.exists():
+                cur = cand
+                actual_parts.append(part)
+                continue
+            with self._lock:
+                listing = self._dir_cache.get(cur)
+                if listing is None:
+                    listing = {}
+                    try:
+                        for entry in os.scandir(cur):
+                            listing[entry.name.lower()] = entry.name
+                    except OSError:
+                        return None
+                    self._dir_cache[cur] = listing
+            actual = listing.get(part.lower())
+            if not actual:
+                return None
+            cur = cur / actual
+            actual_parts.append(actual)
+        try:
+            resolved = cur.resolve()
+            resolved.relative_to(self.root)
+        except (OSError, ValueError):
+            return None
+        if not resolved.is_file():
+            return None
+        return resolved, "/".join(actual_parts)
+
+    def record_range(self, rel: str, start: int, end: int) -> None:
+        length = end - start + 1
+        with self._lock:
+            self._total_reqs += 1
+            self._total_bytes += length
+            prev = self._file_bytes.get(rel, 0)
+            self._file_bytes[rel] = prev + length
+            now = time.monotonic()
+            line = f"{time.strftime('%H:%M:%S')} {rel} {start}-{end} len={length} total_mib={self._total_bytes / (1024*1024):.2f}\n"
+            try:
+                with self.trace_path.open("a", encoding="utf-8") as tf:
+                    tf.write(line)
+            except OSError:
+                pass
+            if prev == 0 or now - self._last_log_t >= 0.5 or length >= 1024 * 1024:
+                self._last_log_t = now
+                print(
+                    f"[lan-raw] {rel} [{start}..{end}] ({length/1024:.1f} KiB) "
+                    f"file={self._file_bytes[rel]/(1024*1024):.2f} MiB total={self._total_bytes/(1024*1024):.2f} MiB reqs={self._total_reqs}",
+                    flush=True,
+                )
+
+
 class SyncHandler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, root_dir: Path, **kwargs):
+    protocol_version = "HTTP/1.1"
+
+    def __init__(self, *args, root_dir: Path, raw_store: RawStore, **kwargs):
         self._root_dir = root_dir
+        self._raw_store = raw_store
         super().__init__(*args, directory=str(root_dir), **kwargs)
+
+    def _send_empty(self, code: int, extra_headers: dict[str, str] | None = None) -> None:
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+
+    def _handle_raw(self, is_head: bool, raw_rel: str) -> None:
+        hit = self._raw_store.resolve_file(raw_rel)
+        if hit is None:
+            self._send_empty(404, {"Accept-Ranges": "bytes"})
+            return
+        fp, actual_rel = hit
+        try:
+            file_size = fp.stat().st_size
+        except OSError:
+            self._send_empty(404)
+            return
+        if is_head:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(file_size))
+            self.end_headers()
+            return
+
+        range_hdr = self.headers.get("Range")
+        if range_hdr:
+            m = RANGE_RE.match(range_hdr.strip())
+            if not m:
+                self._send_empty(416, {"Content-Range": f"bytes */{file_size}"})
+                return
+            s_str, e_str = m.group(1), m.group(2)
+            if not s_str and not e_str:
+                self._send_empty(416, {"Content-Range": f"bytes */{file_size}"})
+                return
+            if s_str:
+                start = int(s_str)
+                end = int(e_str) if e_str else file_size - 1
+            else:
+                suffix = int(e_str)
+                start = max(0, file_size - suffix)
+                end = file_size - 1
+            if file_size == 0 or start >= file_size or start > end:
+                self._send_empty(416, {"Content-Range": f"bytes */{file_size}"})
+                return
+            end = min(end, file_size - 1)
+            status = 206
+        else:
+            start = 0
+            end = file_size - 1 if file_size > 0 else -1
+            status = 200
+
+        length = (end - start + 1) if end >= start else 0
+        self.send_response(status)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        if length == 0:
+            return
+        self._raw_store.record_range(actual_rel, start, end)
+        remaining = length
+        try:
+            with fp.open("rb") as f:
+                f.seek(start)
+                while remaining > 0:
+                    chunk = f.read(min(remaining, 256 * 1024))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def do_HEAD(self):
+        parsed = urllib.parse.urlparse(self.path)
+        decoded = urllib.parse.unquote(parsed.path)
+        if decoded.startswith("/raw/"):
+            self._handle_raw(True, decoded[5:])
+            return
+        if parsed.path == "/manifest.json":
+            payload = json.dumps(build_manifest(self._root_dir)).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            return
+        clean = posixpath.normpath(decoded).lstrip("/")
+        if clean.startswith("..") or "/../" in f"/{clean}/":
+            self._send_empty(403)
+            return
+        super().do_HEAD()
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
+        decoded = urllib.parse.unquote(parsed.path)
+        if decoded.startswith("/raw/"):
+            self._handle_raw(False, decoded[5:])
+            return
         if parsed.path == "/manifest.json":
             payload = json.dumps(build_manifest(self._root_dir)).encode("utf-8")
             self.send_response(200)
@@ -78,29 +266,35 @@ class SyncHandler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
-        clean = posixpath.normpath(urllib.parse.unquote(parsed.path)).lstrip("/")
+        clean = posixpath.normpath(decoded).lstrip("/")
         if clean.startswith("..") or "/../" in f"/{clean}/":
-            self.send_error(403)
+            self._send_empty(403)
             return
         super().do_GET()
 
     def log_message(self, fmt, *args):
-        print(f"[lan-sync] {self.address_string()} - {fmt % args}", flush=True)
+        msg = fmt % args
+        if "/raw/" in msg:
+            return
+        print(f"[lan-sync] {self.address_string()} - {msg}", flush=True)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Serve D:\\6_ios_menu over local Wi-Fi for VictoryiOS.")
+    ap = argparse.ArgumentParser(description="Serve D:\\6_ios_menu and raw range reads over local Wi-Fi.")
     ap.add_argument("--dir", type=Path, default=Path(r"D:\6_ios_menu"))
+    ap.add_argument("--raw-dir", type=Path, default=Path(r"D:\6\GTA6.Xbox.v1.0.2.1"))
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
     root = args.dir.resolve()
     if not root.is_dir():
         raise SystemExit(f"Folder not found: {root}")
-    handler = functools.partial(SyncHandler, root_dir=root)
+    raw_store = RawStore(args.raw_dir, root / "lan_range_trace.log")
+    handler = functools.partial(SyncHandler, root_dir=root, raw_store=raw_store)
     server = http.server.ThreadingHTTPServer(("0.0.0.0", args.port), handler)
     manifest = build_manifest(root)
     total_mb = sum(f["size"] for f in manifest["files"]) / (1024 * 1024)
     print(f"Serving {root} ({len(manifest['files'])} files, {total_mb:.1f} MiB)")
+    print(f"Raw range store: {raw_store.root if raw_store.root else 'DISABLED'}")
     for ip in local_ips():
         print(f"  VictoryiOS Sync URL: http://{ip}:{args.port}")
     print("Press Ctrl+C to stop.", flush=True)

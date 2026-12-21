@@ -366,6 +366,12 @@ int native_fd_of(HANDLE h) {
     return fn ? reinterpret_cast<Fn>(fn)(h) : -1;
 }
 
+void ensure_lan_range(int fd, uint64_t offset, size_t bytes) {
+    using Fn = void(WINAPI*)(int, uint64_t, size_t);
+    static void* const fn = rt::shims::find("gta6rt.internal", "LanEnsureRange");
+    if (fn) reinterpret_cast<Fn>(fn)(fd, offset, bytes);
+}
+
 class File final : public IDStorageFileX {
 public:
     File(HANDLE handle, std::u16string path) : handle_(handle), path_(std::move(path)), fd_(native_fd_of(handle)) {
@@ -654,6 +660,7 @@ int64_t pread_file(File& file, uint64_t offset, void* buffer, size_t bytes, DWOR
     if (fd < 0) return pread_at(file.handle(), offset, buffer, bytes, error);
     bytes = (std::min<size_t>)(bytes, size_t{1} << 30);
     if (const size_t chunk = io_policy().chunk; chunk && io_policy().nocache) bytes = (std::min)(bytes, chunk);
+    ensure_lan_range(fd, offset, bytes);
     for (;;) {
         const ssize_t n = ::pread(fd, buffer, bytes, static_cast<off_t>(offset));
         if (n >= 0) return n;

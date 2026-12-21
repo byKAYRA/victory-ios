@@ -600,6 +600,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             // preserving the authentic header + TOC prefix and sparsely sizing via ftruncate.
             // Resolve symlinks on both root and enumerated URLs: DocumentDirectory returns /var/...
             // while FileManager.enumerator yields /private/var/..., which breaks raw prefix matching.
+            var lanStubLines: [String] = []
             let stubRoot = gameDir.appendingPathComponent("rpf_stubs", isDirectory: true).resolvingSymlinksInPath()
             if !fm.fileExists(atPath: stubRoot.path) {
                 self.bootTrace("rpfstub dir missing: \(stubRoot.path)")
@@ -664,6 +665,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                     }
                     if upToDate {
                         skipped += 1
+                        lanStubLines.append("\(rel)\t\(origSize)\t\(prefixData.count)")
                         continue
                     }
                     try? fm.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -695,6 +697,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                     Darwin.close(fd)
                     if trc == 0 {
                         expanded += 1
+                        lanStubLines.append("\(rel)\t\(origSize)\t\(prefixData.count)")
                         self.bootTrace("rpfstub ok: \(rel) prefix=\(prefixData.count) logical=\(origSize)")
                     } else {
                         Darwin.unlink(dstUrl.path)
@@ -706,6 +709,13 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             } else {
                 self.bootTrace("rpfstub enumerator nil: \(stubRoot.path)")
             }
+
+            let lanStubsUrl = runDir.appendingPathComponent("lan_stubs.tsv")
+            let lanStubsBody = lanStubLines.joined(separator: "\n") + (lanStubLines.isEmpty ? "" : "\n")
+            try? lanStubsBody.write(to: lanStubsUrl, atomically: true, encoding: .utf8)
+            let lanUrl = UserDefaults.standard.string(forKey: "victory_sync_url") ?? "http://192.168.1.106:8765"
+            setenv("GTA6RT_LAN_URL", lanUrl, 1)
+            self.bootTrace("lan_range configured: stubs=\(lanStubLines.count) url=\(lanUrl)")
 
             let exeUrl = gameDir.appendingPathComponent("game_scarlett_master.exe")
             let exeExists = fm.fileExists(atPath: exeUrl.path)
