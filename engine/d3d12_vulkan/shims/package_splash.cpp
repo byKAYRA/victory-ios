@@ -3,7 +3,7 @@
 
 #include "image_decode.h"
 
-#include <wrl/client.h>
+#include <gta6rt/com_thunk.h>
 
 #include <algorithm>
 #include <atomic>
@@ -16,7 +16,6 @@
 
 namespace rt::package_splash {
 namespace {
-using Microsoft::WRL::ComPtr;
 std::filesystem::path image_path;
 
 // macOS: no XmlLite. The two manifests are flat XML; the first <element ... attribute="value"> is taken.
@@ -93,11 +92,17 @@ ID3D12Resource* create_texture(ID3D12Device* device, UINT width, UINT height) {
     desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.SampleDesc.Count = 1;
     const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_CUSTOM, D3D12_CPU_PAGE_PROPERTY_WRITE_BACK, D3D12_MEMORY_POOL_L0, 1, 1};
-    ComPtr<ID3D12Resource> texture;
+    ID3D12Resource* texture = nullptr;
     if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
-                                               nullptr, IID_PPV_ARGS(&texture))) ||
-        FAILED(texture->WriteToSubresource(0, nullptr, pixels.data(), pitch, bytes)))
+                                               nullptr, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&texture))) ||
+        !texture)
         return nullptr;
-    return texture.Detach();
+    const HRESULT upload_hr = rt::com_thunk::host_call_com<12, HRESULT>(
+        texture, UINT(0), static_cast<const D3D12_BOX*>(nullptr), static_cast<const void*>(pixels.data()), pitch, bytes);
+    if (FAILED(upload_hr)) {
+        rt::com_thunk::host_release(texture);
+        return nullptr;
+    }
+    return texture;
 }
 }  // namespace rt::package_splash

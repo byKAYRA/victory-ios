@@ -291,10 +291,10 @@ struct QueueValues {
     QueueValues(const QueueValues&) = delete;
     QueueValues& operator=(const QueueValues&) = delete;
     ~QueueValues() {
-        if (gate) gate->Release();
-        if (written) written->Release();
-        if (queue_) queue_->Release();
-        if (owner) owner->Release();
+        if (gate) rt::com_thunk::host_release(gate);
+        if (written) rt::com_thunk::host_release(written);
+        if (queue_) rt::com_thunk::host_release(queue_);
+        if (owner) rt::com_thunk::host_release(owner);
     }
 
     // Null when a fence cannot be made: the caller then submits as before (waits run on, writes are dropped).
@@ -312,7 +312,7 @@ struct QueueValues {
         if (queue) {
             const D3D12_COMMAND_LIST_TYPE type = queue->GetDesc().Type;
             values->kind = type == D3D12_COMMAND_LIST_TYPE_COMPUTE ? 1 : type == D3D12_COMMAND_LIST_TYPE_COPY ? 2 : 0;
-            queue->AddRef();
+            rt::com_thunk::host_add_ref(queue);
             values->owner = queue;
         }
         LARGE_INTEGER frequency{};
@@ -321,7 +321,7 @@ struct QueueValues {
         UINT64 gpu_frequency = 0;
         if (queue && SUCCEEDED(queue->GetTimestampFrequency(&gpu_frequency)) && gpu_frequency) {
             values->gpu_frequency_ = gpu_frequency;
-            queue->AddRef();
+            rt::com_thunk::host_add_ref(queue);
             values->queue_ = queue;
             const auto started = std::chrono::steady_clock::now();
             values->calibrate();

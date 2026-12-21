@@ -1711,7 +1711,10 @@ PresentState* present_state_for(DeviceProxy* device, bool splash_only = false) {
     RECT client{};
     if (target && (!GetClientRect(target, &client) || client.right <= client.left || client.bottom <= client.top))
         target = nullptr;  // minimised or zero-sized: nothing to present in
-    Microsoft::WRL::ComPtr<ID3D12Resource> splash;
+    struct HostReleaseDeleter {
+        void operator()(ID3D12Resource* r) const { rt::com_thunk::host_release(r); }
+    };
+    std::unique_ptr<ID3D12Resource, HostReleaseDeleter> splash;
     const auto splash_not_shown = [](const char* why) -> PresentState* {
         std::fprintf(stderr, "[rt] d3d12_xs: package splash not shown: %s\n", why);
         return nullptr;
@@ -1720,7 +1723,7 @@ PresentState* present_state_for(DeviceProxy* device, bool splash_only = false) {
         const auto* info = rt::d3d12::vulkan_device_info(device->real);
         if (!target) return splash_not_shown("the title has no window to show it in yet");
         if (!info || !info->presentation) return splash_not_shown("the device cannot present");
-        splash.Attach(rt::package_splash::create_texture(device->real, UINT(client.right), UINT(client.bottom)));
+        splash.reset(rt::package_splash::create_texture(device->real, UINT(client.right), UINT(client.bottom)));
         if (!splash) return splash_not_shown("its image could not be decoded or uploaded");
     }
     std::unique_ptr<PresentState> pending(new (std::nothrow) PresentState);
@@ -1753,7 +1756,7 @@ PresentState* present_state_for(DeviceProxy* device, bool splash_only = false) {
     }
     if (splash_only) {
         // Show the shell frame before the title starts creating its pipelines. Use the same swapchain for PresentX.
-        if (!presenter->present_splash(splash.Get())) return splash_not_shown("the presenter refused it");
+        if (!presenter->present_splash(splash.get())) return splash_not_shown("the presenter refused it");
         rt::startup_trace::event("package_splash_present");
         std::fprintf(stderr, "[rt] d3d12_xs: package splash presented (%ldx%ld)\n", long(client.right),
                      long(client.bottom));

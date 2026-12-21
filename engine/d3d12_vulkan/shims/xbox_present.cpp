@@ -4,6 +4,8 @@
 #include "d3d12_trace.h"
 #include "d3d12_xs_device.h"
 
+#include <gta6rt/com_thunk.h>
+
 #include "../src/vulkan_present.h"
 
 #include <atomic>
@@ -21,6 +23,12 @@ using leonida::FramePacer;
 namespace hr = leonida::pacer_hr;
 
 HRESULT from_pacer(std::int32_t value) { return HRESULT(value); }
+
+D3D12_RESOURCE_DESC host_resource_desc(ID3D12Resource* resource) {
+    D3D12_RESOURCE_DESC out{};
+    rt::com_thunk::host_call_com<10, D3D12_RESOURCE_DESC*>(resource, &out);
+    return out;
+}
 
 // The fixed text of a log line is printed once per object.
 void log_once(bool& done, const char* text) {
@@ -216,7 +224,7 @@ HRESULT XboxPresentation::present_x(UINT plane_count, const XboxPresentPlanePara
     {
         static std::atomic<std::uint64_t> last[2]{};
         for (UINT i = 0; i < plane_count && i < 2; ++i) {
-            const D3D12_RESOURCE_DESC d = planes[i].ppResources[0]->GetDesc();
+            const D3D12_RESOURCE_DESC d = host_resource_desc(planes[i].ppResources[0]);
             const std::uint64_t key = (d.Width << 32) ^ (std::uint64_t(d.Height) << 8) ^ std::uint64_t(d.Format);
             if (last[i].exchange(key) == key) continue;
             const D3D12_RECT* r = planes[i].pSrcViewRects;
@@ -304,7 +312,7 @@ HRESULT XboxPresentation::present_x(UINT plane_count, const XboxPresentPlanePara
         for (UINT i = 0; i < composed.count; ++i) {
             const XboxPresentPlaneParameters& p = planes[i];
             ID3D12Resource* source = p.ppResources[0];
-            const D3D12_RESOURCE_DESC source_desc = source->GetDesc();
+            const D3D12_RESOURCE_DESC source_desc = host_resource_desc(source);
             if (source_desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) return present_diag(222, E_INVALIDARG);
             const D3D12_RECT* source_rect = p.pSrcViewRects;
             if (source_rect && (source_rect->left < 0 || source_rect->top < 0 || source_rect->left >= source_rect->right ||
@@ -344,11 +352,12 @@ HRESULT XboxPresentation::present_x(UINT plane_count, const XboxPresentPlanePara
 
     const XboxPresentPlaneParameters& plane = planes[0];
     ID3D12Resource* resource = plane.ppResources[0];
-    const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+    const D3D12_RESOURCE_DESC desc = host_resource_desc(resource);
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) return present_diag(262, E_INVALIDARG);
     D3D12_HEAP_PROPERTIES heap{};
     D3D12_HEAP_FLAGS heap_flags = D3D12_HEAP_FLAG_NONE;
-    if (SUCCEEDED(resource->GetHeapProperties(&heap, &heap_flags)) && !(heap_flags & D3D12_HEAP_FLAG_ALLOW_DISPLAY))
+    if (SUCCEEDED((rt::com_thunk::host_call_com<14, HRESULT>(resource, &heap, &heap_flags))) &&
+        !(heap_flags & D3D12_HEAP_FLAG_ALLOW_DISPLAY))
         log_once(logged_display_, "a present plane's resource was created without D3D12_HEAP_FLAG_ALLOW_DISPLAY; presenting it anyway");
 
     const D3D12_RECT* rect = plane.pSrcViewRects;
