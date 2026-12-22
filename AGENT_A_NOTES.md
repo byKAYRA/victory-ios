@@ -145,14 +145,71 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
   - `slot 55 CreateDerivedPipelineState: 41545 ok 0 failed`.
   - `slot 67 DeserializeComputePipelineStateX: 1207 ok 1482 failed` (gönderilen 1.207'nin tamamı geçti).
   - `slot 86 CreatePipelineState: 14 ok 0 failed`.
-  - `anim.rpf`, `audio.rpf`, `levels.rpf`, `packs.rpf`, `data/ttdb/ui/ttdb_ui.ttpf` + `core_bvh4.rpf` + `core_licenses_data.rpf` streaming'ine ulaşıldı; **172 kare sunuldu** (`85 + 87` present, ~`8.6 fps`, GPU busy `%9.7`, `11.4 ms/frame`).
-  - RAM: `footprint 1565..1676 MiB / 2220 MiB (%76)`, `OS critical` altında hayatta kaldı.
-- **Kök Neden #1 (P0 Çökme) — Düzeltildi:**
+  - `anim.rpf`, `audio.rpf`, `levels.rpf`, `packs.rpf` ve `data/ttdb/**` altındaki sparse `.ttpf` dosyaları (`ttdb_ui.ttpf`, `ttdb_graphics.ttpf`, `ttdb_weapons.ttpf`, `ttdb_vehicles*.ttpf`, `peds_loose.ttpf`, `ttdb_peds_*.ttpf`, `decorations_*.ttpf`, `ttdb_terrain_image_based_0_1.ttpf`) açıldı/materialize edildi; Metal üzerinde **172 kare sunuldu** (`85 + 87` present, GPU busy `%9.7–9.9`, `11.4–11.5 ms/frame`).
+  - RAM: `footprint 1565..1706 MiB / 2220 MiB (%76)`, `OS critical` altında hayatta kaldı (`available 11–27%`).
+- **Kök Neden #1 (P0 Çökme) — Düzeltildi (`ef128af`):**
   - `32 MiB` ilk `CodeBuffer` (`0x10a20c000`) dolunca `StartLargerCodeBuffer()` ikinci `64 MiB` havuzu (`0x4000000`) istedi; düşük VA parçalandığı için `jit26_prepare_region(NULL, 0x4000000)` **`0x7bfd018000`** (~496 GiB) adresini döndürdü ve ilk blokta (`0x7bfd018004`, geçerli `adr x0, .-4` = `0x10ffffe0`) `esr=0x82000007/0x8200000f`, `metype=1 kcode=0x32` (`KERN_CODESIGN_ERROR`) verdi. (Karşılaştırma: `engine 2.log:295`'te `64 MiB` düşük VA `0x12d6d4000`'de sorunsuz çalışmıştı.)
   - **Düzeltme:** `SharedCodeBufferManager.cpp` iOS `INITIAL_CODE_SIZE = 64 MiB`, `MAX_CODE_SIZE = 64 MiB`. `JITAllocator.c`: `madeira_early_va_claim()` `0x140000000` (`192 MiB`, exe `176.4 MiB`'ı kapsar) + üstünde `256 MiB` (`0x14c000000+`, `PROT_NONE`) JIT havuz rezervasyonu tutar; `ios_jit_release_early_window()` havuzu serbest bırakmaz; `ios_jit_alloc_rx_rw()` `>= 16 MiB` için buradan slot keser, kullanılmadıysa geri alır ve `>= 0x1000000000` yüksek VA uyarısı yazar.
-- **Kök Neden #2 (P0 Boş Ekran / Atlanan 2D Blit) — Düzeltildi:**
+- **Kök Neden #2 (P0 Boş Ekran / Atlanan 2D Blit) — Düzeltildi (`ef128af`):**
   - `0361356` commit'inde `mtl_pipeline.mm:381-382` derleme sonrası `source_.clear(); source_.shrink_to_fit();` yapınca `VS_Blit_6e5520d1_Wrapped,PS_BlitColour_6e5520d1_Wrapped (rect list)` için `build_rect()` `vertex library has no MSL source` deyip indirect rect-list çizimlerini atladı (aynı sorun `build_d24`, `workgroup_size`, `estimate_mesh`, `mesh_unique_scalars`, `scratch_trace` için de vardı).
-  - **Düzeltme:** `gpu.h` `MslOptions::source_path` + `mtl_internal.h` `MetalLibrary::read_source()` + `metal_shaders.cpp` `o.source_path = msl_path` + `mtl_pipeline.mm` tüm derleme sonrası `source()` çağrılarını `read_source()`'a geçirdi. `source_` dosya destekli kütüphanelerde hâlâ derleme sonrası boşaltılır (0 MiB kalıcı RAM artışı), sadece gerektiğinde diskten okunur; bellek içi kütüphanelerde ise `source_` korunur.
-- **Kalan P1 shader eksikleri (crash + rect wrapper doğrulandıktan sonra bakılacak):**
-  - `slot 57`: `8058` eksik (`6710` block 0, `544` block 1, `804` block 2).
-  - `slot 67`: `1482` eksik (çoğu `> 8 KiB`).
+  - **Düzeltme:** `gpu.h` `MslOptions::source_path` + `mtl_internal.h` `MetalLibrary::read_source()` + `metal_shaders.cpp` `o.source_path = msl_path` + `mtl_pipeline.mm` tüm derleme sonrası `source()` çağrılarını `read_source()`'a geçirdi. `source_` dosya destekli kütüphanelerde hâlâ derleme sonrası boşaltılır (0 MiB kalıcı artış), sadece gerektiğinde diskten okunur; bellek içi kütüphanelerde ise `source_` korunur.
+- **CI Durumu:** `ef128af` (`Pairing Sıfırla` dahil) **run `51134089342`** (`Build iOS IPA`) başlattı; şu an `queued`.
+
+### İleriye Dönük Denetim Özeti (2 paralel read-only auditor + shader analizi — `ef128af` sonrası çıkacaklar)
+
+#### P0 — Bir Sonraki Testten Hemen Sonra Çıkabilecek İlk Engeller
+1. **Dual-source blend PSO'ları iOS'ta koşulsuz düşüyor:**
+   - `d3d12_metal_device.cpp:11435-11436, 11690-11693` içinde `GTA6RT_METAL_DUAL_SOURCE` iOS'ta **varsayılan açık** (`variant = "dual"` istiyor).
+   - `metal_shaders.cpp:206-220` iOS'ta `variant != ""` için katalog aramadan `"not in the iOS shader pack"` döndürüyor.
+   - **Öneri:** iOS'ta varsayılan `GTA6RT_METAL_DUAL_SOURCE=0` yapılsın (veya `dual` katalog satırı lookup'ı eklensin).
+   - Not (`_o<code>` integer RT çıktıları): `MetalShaders::find()` `variant` parametresini **kullanmıyor**; `fragment_of()` (`mtl_pipeline.mm:444-474`) doğrudan `newFunctionWithName(entry + "_o" + code)` arayıp bulamazsa float `entry`'ye düşüyor (integer attachment'ta Metal reddeder).
+2. **`slot 67` & `slot 57` eksik shader durumu (kod hatası değil, paket kapsamı):**
+   - `slot 67` `E_INVALIDARG from the description check at d3d12_vulkan_device.cpp:11238` **bir struct/doğrulama hatası değil**: `refused_at()` (`d3d12_metal_device.cpp:10627-10631`) dosya adını hardcoded `"d3d12_vulkan_device.cpp:"` yazıyor. Gönderilen **`1207/1207` `fspx_compute` geçti**. Kalan `1482` başarısız çağrının **`1479`'u `> 8 KiB`** (`8-16K: 285`, `16-32K: 394`, `32-64K: 93`, `>64K: 707`), sadece **`3`'ü `<= 8 KiB`** (`4736, 6464, 8128 B`).
+   - `slot 57`: `8058` eksik (`6710` block 0, `544` block 1, `804` block 2). Logdaki **8 benzersiz eksik `kind-6` sha256** (`15fe0642...`, `e3151ebe...`, `c37f7083...`, `7481c73d...`, `87cbcb3b...`, `90456214...`, `d767e56d...`, `1b5bb2f1...`; 320–1600 B) mevcut `fspx_gfx_unpacked` UI/boot diliminde yok; 126 atlanan `PerVertexKHR` `ps` de block 1 adayı.
+3. **Jetsam baş mesafesi (~514–544 MiB) ve 4 governor reclaimer'ın tamamının iOS'ta `0 MiB` dönmesi:**
+   - Peak `footprint 1676–1706 MiB / 2220 MiB (%76)`, `gpu 489 MiB`, `malloc 412/472 MiB`, `pool 4679 committed / 697 touched (0 resident + 697 compressed)`, `compressor 1762 holding 3316 MiB`, `load 644.7`.
+   - `layer-evict`: `ios_platform_stubs.mm:76-82` no-op (`0` döner). `d3d12_metal_device.cpp:15010` (`service_title_evictions()`) bağlı değil.
+   - `compile-shrink`: `pcache.cpp:773` koşulsuz `return 0;`.
+   - `host-caches`: `MallocMediumZone=0` zaten açık, ~60 MiB slack var; `GTA6RT_GOV_HOST_CACHES` kayıtlı değil.
+   - `pool-pages`: `title_hooks.cpp:101-114` yalnızca `__x86_64__`; arm64'te `MADV_FREE` (`MEM_RESET`) çağrılmıyor.
+   - **Hızlı & düşük riskli kollar (Ajan B için):**
+     - `main.cpp:1474-1501`: `GTA6RT_METAL_TITLE_BACK_MB=128` veya `256` ayarla (şu an `0` = sınırsız!).
+     - `metal_shaders.cpp:100-125,150` + `mtl_pipeline.mm:405`: `MetalLibrary::mtl()` şu an `read_source()` yerine `source_` okuyor ve `load_locked` tüm deferred `.msl` dosyalarını açılışta `malloc`'a okuyor. `mtl()` içini `read_source()`'a geçirirsen deferred shader'lar derlenene kadar bile `malloc` tüketmez!
+     - `ios_platform_stubs.mm:76-82`'yi `d3d12_metal` gerçek rapor/evict'ine bağla; `pcache.cpp:773`'ün gerçek boşaltılan baytı dönmesini sağla.
+     - Not: `GTA6RT_METAL_ARCHIVE_CLOSE_S=15` (`mtl_pipeline.mm:1733-1734`) `archive_world_t_ <= 0` iken menüde çalışmıyor; `GTA6RT_METAL_FOOTPRINT_CAP_MB` ise bellek boşaltmaz, aşılınca uygulamayı kapatır.
+     - Not: `LEONIDA_TITLE_MEMORY_MB=1280` `xmem.cpp:1520,1595` ve `xgameruntime.cpp:770-771`'de aktif; ama `LEONIDA_XMEM_POOL_GIB` ayarlanmadığı için Series S 8 GiB havuz rezerve ediyor (`4679 MiB` commit).
+4. **`RtlUnwind` / `RtlUnwindEx` frame adapter eksik (`api-ms-win-core-rtlsupport-l1-1-0.dll`):**
+   - `main.cpp:771-795` (`register_seh_frame_exports`) bu ikisini kaydetmiyor (`api.cpp:140-154` x86_64-only fatal, `arch_other.cpp:64-78` arm64 `seh::unwind` zaten mevcut ama bağlanmamış!).
+   - Herhangi bir C++ `throw` veya `__try/__finally`/`__except` unwind olursa çağırana geri dönüp yığını bozar. **Ajan B için net düzeltme:** arm64 `gta6rt_seh_unwind` + `gta6rt_isa_unwind_guest_context` bağla.
+
+#### P1 — Çizim / Sunum / Eşzamanlılık Riskleri
+5. **`rect_wrapper` çizim ve `cpu_rewrite` ayrıntıları (`mtl_pipeline.mm:1074,1145-1206`, `rect_list.cpp:241-367`, `mtl_queue.mm:3483-3485,3634-3676,3864-3901`):**
+   - `mtl_queue.mm:3653` ve `:3879`'da `resolve_va()` başarısız olursa `continue;` deyip buffer bağlamadan çizim gönderiyor → unbound buffer GPU okuması/fault riski (skip etmeli).
+   - `needs_prepass()` (`mtl_queue.mm:3483-3485`) `cpu_rewrite` modunda bile prepass çalıştırıyor.
+   - `VS_Blit_6e5520d1_Wrapped` ilk derlemede `2325 ms` sürdü (`engine.log:2760`) ve `make_descriptor(true, err)` binary archive'ı atlıyor.
+6. **`PresentX` 2-plane (`1920x1080` + `3840x2160`) senkron & alfa/gamma:**
+   - `GTA6RT_METAL_PRESENT_ORDER` kapalıyken `MetalPresenter::submit()` (`metal_present.cpp:446-448`) yalnızca `submitted_only()` fence'lerini bekliyor; bayat/yırtılmış kare çıkarsa `GTA6RT_METAL_PRESENT_ORDER=1` denenmeli.
+   - `xbox_present.cpp:337` iki plane için `Flags=0` ile `plane 1`'i **premultiplied** blend yapıyor (`compose_ps` ham `BGRA8Unorm` örnekliyor, sRGB/PQ dönüşümü yok); menü çizilince halo/kararma olursa ilk bakılacak yer burası.
+7. **`list slot 131/132` (`SyncTopOfPipeX` / `SyncBottomOfPipeX`):**
+   - `engine.log:2821` (`131:6`, `132:5`, bariyer maskeleri `0xc3c0`/`0xc380`/`0xc280`). `GTA6RT_XS_SLOT_131=1` ve `132=1` yoksa no-op; gerçek çizim/UAV yazmaları başlayınca bariyer eksiği riski.
+8. **Fence mirror wait %100 10 ms timeout (`d3d12_xs_device.cpp:1330-1374`):**
+   - Window 1: `282 event / 2528 timeout`; Window 2: **`0 event / 2287 timeout`** (~230 wakeup/sn, `load 644.7` CPU yükü).
+9. **`seh_raise_exception` / `seh_rtl_raise_exception` (`main.cpp:690-769`):**
+   - `EXCEPTION_NONCONTINUABLE` (`flags & 1`) devam edilirse fatal vermek yerine resume ediyor; `capture` başarısızlığında sıfır register ile sessiz dönüyor; `rcx == 0` için fatal vermiyor.
+10. **`GTA6RT_FEX_TSO=0` (`main.cpp:1497-1500`):** 83 thread'de lock-free kuyruk/flag'lerde rastgele yarış/donma riski — deterministik olmayan menü çökmelerinde akılda tutulmalı.
+
+#### P2 — Zararsız / Ertelenebilir Bulgular
+- **Unmapped list slotları (`d3d12_xs_device.cpp`):** `71`, `72`, `74` zaten `record_value_op()` ile çalışıyor; `70` (`OMSetDepthBoundsX`), `75` (`DepthForceZOrderX`), `126` (`RSSetShadingRate`), `142` (`OMSetSampleMaskX` hep `0xffffffffffffffff`) menü için stub kalabilir.
+- **`title memory probe: 0x833ff80..0x841ff80`**, **`T#s 65 known, 12 bound, 0 refused`**, **`deferred title textures 46 MiB in 12`**: şimdilik zararsız.
+- **Kalan 12 unimplemented import:** `xaudio2_9.dll!#1` bu exe'de çağrılmıyor (`BinkSetSoundSystem` kullanıyor), `mfplat.dll`/`mfreadwrite.dll` (`movies.rpf` Bink2, gevşek MP4 yok; `E_NOTIMPL` döner), `crypt32.dll` (offline boot, `NULL`/`FALSE` döner). `engine/media/` arm64'e henüz açılmamış (`media_register=unsupported`).
+- **`4 MONITORX/MWAITX sites became NOPs`:** `fexcore_backend.cpp`'de `set_zen_wait_provider` bağlı değil; yalnızca 4 boşta bekleme döngüsünü busy-spin yapar.
+- **`AddVectoredExceptionHandler failed (error 50)`:** `LEONIDA_HOST_VEH` kapalı olduğu için beklenen teşhis eksiği.
+- **32-bit konsol descriptor heap (`0x7ab6400000`)**, `dbghelp.dll`/`rpcrt4.dll` not found, `err=183` (`ERROR_ALREADY_EXISTS`), `xgameruntime.dll` attrib missing, `animimgfilters.zmt`, sessiz ses (`0x80040154`), splash pencere yok: zararsız.
+
+### Ajan B İçin Önerilen Sıralı İş Listesi (sonraki IPA)
+1. `d3d12_metal_device.cpp` / `metal_shaders.cpp`: iOS'ta `GTA6RT_METAL_DUAL_SOURCE=0` varsayılanı (veya `dual` katalog lookup'ı).
+2. `main.cpp:1474-1501`: `GTA6RT_METAL_TITLE_BACK_MB=128` (veya `256`); ayrıca `mtl_pipeline.mm:405` `MetalLibrary::mtl()` içinde `read_source()` kullanıp `metal_shaders.cpp:100-125,150`'de deferred `.msl` metnini açılışta `malloc`'a yüklememeyi değerlendir.
+3. `main.cpp:771-795` + `seh/src/api.cpp:140-154`: `RtlUnwind`/`RtlUnwindEx` arm64 bağlantısı (`arch_other.cpp:64-78`) ve `seh_raise_exception`/`seh_rtl_raise_exception` noncontinuable/capture/null sertleştirmesi.
+4. `mtl_queue.mm:3653,3879`: `resolve_va()` başarısız olunca `continue` yerine draw skip; `needs_prepass()`'i `vertex_expand` ile sınırla.
+5. `ios_platform_stubs.mm:76-82` + `pcache.cpp:773`: gerçek Metal bellek raporu/evict ve `pcache` dönüş değeri (`layer-evict`/`compile-shrink` `0 MiB` olmaktan çıksın); gerekirse arm64 `title_hooks`.
+6. `ef128af` testinde çizim/UI hâlâ eksik veya yırtılmışsa: `GTA6RT_METAL_PRESENT_ORDER=1`, `GTA6RT_XS_SLOT_131=1`, `GTA6RT_XS_SLOT_132=1` ve `slot 57` 8 eksik `kind-6` hash + 126 `PerVertexKHR` `ps` için Ajan A'dan paket genişletmesi iste.
