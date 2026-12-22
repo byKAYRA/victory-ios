@@ -276,6 +276,8 @@ public:
     MetalLibrary(MetalDevice* device, id<MTLLibrary> library, std::string source, double seconds, MslOptions options);
     std::vector<std::string> function_names() const override;
     const std::string& source() const override { return source_; }
+    // Returns in-memory MSL source, or reloads it from source_path_ if cleared after compilation.
+    std::string read_source() const;
     double compile_seconds() const override { return seconds_; }
     // Compiles a deferred library (once, on whichever thread asks first); nil and an error if it fails.
     id<MTLLibrary> mtl(std::string* error = nullptr);
@@ -287,9 +289,10 @@ public:
 private:
     std::size_t bytes_ = 0;
     MetalDevice* device_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     id<MTLLibrary> library_;
     std::string source_;
+    std::string source_path_;
     double seconds_;
     MslOptions options_;
     std::string error_;

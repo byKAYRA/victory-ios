@@ -116,6 +116,7 @@ MetalShaders::Library MetalShaders::load_locked(const std::string& path, std::st
         o.fast_math = true;
         o.label = "store row with MSL source";
         o.deferred = true;
+        o.source_path = msl_path;
         lib = device_.create_library_msl(source, o, &why);
         static std::atomic<unsigned> told{0};
         if (told.fetch_add(1) < 4 || !lib)

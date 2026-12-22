@@ -929,7 +929,7 @@ void madeira_early_pool_intruder(unsigned long *base, unsigned long *size, unsig
 
 __attribute__((constructor(101), used)) static void madeira_early_va_claim(void)
 {
-    const vm_address_t win = 0x140000000ul, winsz = 0x8000000ul;       /* 128MB, see ml1037 */
+    const vm_address_t win = 0x140000000ul, winsz = 0xc000000ul;       /* 192MB covers exe (176.4 MiB) */
     vm_address_t a = win;
     vm_size_t sz;
 
@@ -937,8 +937,10 @@ __attribute__((constructor(101), used)) static void madeira_early_va_claim(void)
         vm_protect(mach_task_self(), a, winsz, 0, VM_PROT_NONE);
         madeira_early_window_base = win; madeira_early_window_size = winsz;
     }
-    /* Largest no-overwrite run starting at the window's end, 16MB granularity. */
-    for (sz = 1024ul << 20; sz >= (256ul << 20); sz -= (16ul << 20)) {
+    /* Reserve up to 256MB of low VA directly above the exe window (PROT_NONE, 0 RAM)
+     * so both initial and rollover 64MB JIT pools avoid high extended-VA (>0x1000000000),
+     * where StikJIT/TXM faulted with kcode=0x32 (KERN_CODESIGN_ERROR) at 0x7bfd018000. */
+    for (sz = 256ul << 20; sz >= (64ul << 20); sz -= (16ul << 20)) {
         a = win + winsz;
         if (vm_allocate(mach_task_self(), &a, sz, VM_FLAGS_FIXED) == KERN_SUCCESS && a == win + winsz) {
             vm_protect(mach_task_self(), a, sz, 0, VM_PROT_NONE);
@@ -984,12 +986,8 @@ void ios_jit_release_early_window(void) {
         madeira_early_window_base = 0;
         madeira_early_window_size = 0;
     }
-    if (madeira_early_pool_base && madeira_early_pool_size) {
-        vm_deallocate(mach_task_self(), (vm_address_t)madeira_early_pool_base,
-                      (vm_size_t)madeira_early_pool_size);
-        madeira_early_pool_base = 0;
-        madeira_early_pool_size = 0;
-    }
+    /* Intentionally keep madeira_early_pool_base reserved until ios_jit_alloc_rx_rw()
+     * carves slots from it, preventing xmem/malloc/Metal from fragmenting low VA. */
 }
 
 #define IOS_JIT_MAX_REGIONS 1024
@@ -1009,7 +1007,44 @@ void *ios_jit_alloc_rx_rw(size_t size, void **out_rw) {
     if (!size) return NULL;
     mach_port_t task = mach_task_self();
 
+    vm_address_t carved_base = 0;
+    size_t carved_size = 0;
+    if (!atomic_load(&g_ios_jit_detached) && size >= (16ul << 20)) {
+        pthread_mutex_lock(&g_ios_jit_mu);
+        if (madeira_early_pool_base && madeira_early_pool_size >= size) {
+            carved_base = (vm_address_t)madeira_early_pool_base;
+            carved_size = size;
+            madeira_early_pool_base += size;
+            madeira_early_pool_size -= size;
+            vm_deallocate(task, carved_base, carved_size);
+            jit_log("ios_jit_alloc_rx_rw: carved low-VA slot 0x%lx size=0x%zx (remaining=0x%lx)",
+                    (unsigned long)carved_base, carved_size, madeira_early_pool_size);
+        }
+        pthread_mutex_unlock(&g_ios_jit_mu);
+    }
+
     void *rx_ptr = atomic_load(&g_ios_jit_detached) ? NULL : jit26_prepare_region(NULL, size);
+
+    if (carved_base) {
+        uintptr_t rx_u = (uintptr_t)rx_ptr;
+        bool used_carved = rx_ptr && rx_u >= (uintptr_t)carved_base && rx_u < (uintptr_t)carved_base + carved_size;
+        if (!used_carved) {
+            vm_address_t restore = carved_base;
+            if (vm_allocate(task, &restore, carved_size, VM_FLAGS_FIXED) == KERN_SUCCESS && restore == carved_base) {
+                vm_protect(task, restore, carved_size, 0, VM_PROT_NONE);
+                pthread_mutex_lock(&g_ios_jit_mu);
+                if (madeira_early_pool_base == (unsigned long)(carved_base + carved_size)) {
+                    madeira_early_pool_base = (unsigned long)carved_base;
+                    madeira_early_pool_size += carved_size;
+                }
+                pthread_mutex_unlock(&g_ios_jit_mu);
+            }
+        }
+    }
+    if (rx_ptr && (uintptr_t)rx_ptr >= 0x1000000000ULL) {
+        jit_log("ios_jit_alloc_rx_rw: WARN rx=%p is in high VA (>=64 GiB) — TXM/StikJIT may fault with kcode=0x32",
+                rx_ptr);
+    }
     if (!rx_ptr) {
         jit_log("ios_jit_alloc_rx_rw: jit26_prepare_region returned NULL for size=0x%zx (trying fallback without latching detached)", size);
         JITRegion *reg = jit_region_create(size);

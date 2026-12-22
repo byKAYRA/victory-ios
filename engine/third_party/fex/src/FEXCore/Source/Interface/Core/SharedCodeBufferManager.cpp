@@ -16,8 +16,9 @@
 
 namespace FEXCore::CPU {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 32;
-// Keep iOS rollover bounded inside the 4 GiB RAM Jetsam budget and scarce low VA.
+// 64 MiB fits in low VA at startup on iPhone 13 (verified at 0x12d6d4000) and avoids early rollover.
+static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 64;
+// Keep iOS rollover bounded inside the 4 GiB RAM Jetsam budget and reserved low-VA slots.
 static constexpr size_t MAX_CODE_SIZE = 1024 * 1024 * 64;
 #else
 static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 16;

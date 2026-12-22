@@ -403,6 +403,7 @@ struct MslOptions {
     bool fast_math = false;
     const char* label = nullptr;
     bool deferred = false;  // v2: compile when the first pipeline using it compiles (on a compile thread)
+    std::string_view source_path = {};  // optional file path so compiled MSL text can be freed and reloaded on demand
 };
 
 class ShaderLibrary {

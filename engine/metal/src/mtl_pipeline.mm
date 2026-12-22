@@ -366,20 +366,50 @@ bool parse_limit(const std::string& text, PipelineLimit& out) {
 
 MetalLibrary::MetalLibrary(MetalDevice* device, id<MTLLibrary> library, std::string source, double seconds,
                            MslOptions options)
-    : device_(device), library_(library), source_(std::move(source)), seconds_(seconds), options_(options) {
+    : device_(device), library_(library), source_(std::move(source)),
+      source_path_(options.source_path), seconds_(seconds), options_(options) {
     options_.label = nullptr;
+    options_.source_path = {};
+    if (library_ && !source_path_.empty()) {
+        if (!bytes_) bytes_ = source_.size();
+        source_.clear();
+        source_.shrink_to_fit();
+    }
+}
+
+std::string MetalLibrary::read_source() const {
+    std::string path;
+    {
+        std::lock_guard lock(mutex_);
+        if (!source_.empty()) return source_;
+        path = source_path_;
+    }
+    if (path.empty()) return {};
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return {};
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    if (size <= 0) return {};
+    std::string out(static_cast<std::size_t>(size), '\0');
+    in.seekg(0, std::ios::beg);
+    in.read(out.data(), size);
+    out.resize(static_cast<std::size_t>(in.gcount()));
+    return out;
 }
 
 id<MTLLibrary> MetalLibrary::mtl(std::string* error) {
     std::lock_guard lock(mutex_);
     if (!library_ && error_.empty()) {
         double secs = 0;
+        if (!bytes_) bytes_ = source_.size();
         library_ = device_->compile_msl(source_, options_.language_major, options_.language_minor, options_.fast_math,
                                         &error_, &secs);
         seconds_ = secs;
         if (!library_ && error_.empty()) error_ = "MSL compile failed";
-        source_.clear();
-        source_.shrink_to_fit();
+        if (!source_path_.empty()) {
+            source_.clear();
+            source_.shrink_to_fit();
+        }
     }
     if (!library_ && error) *error = error_;
     return library_;
@@ -1022,11 +1052,12 @@ void MetalRenderPipeline::build_d24() {
     if (desc_.depth_format == format::unknown || !native_format(desc_.depth_format, nf) || !nf.info.emulated) return;
     if (desc_.d24 != D24Mode::fragment) return;
     auto* ps_lib = static_cast<MetalLibrary*>(desc_.ps.library);
-    if (ps_lib && ps_lib->source().empty()) {
+    const std::string ps_source = ps_lib ? ps_lib->read_source() : std::string();
+    if (ps_lib && ps_source.empty()) {
         log("D24 fragment depth: pixel library has no MSL source (metallib); using the rasterizer bias");
         return;
     }
-    d24_wrapper_ = msl::d24_fragment_wrapper(ps_lib ? ps_lib->source() : std::string(), desc_.ps.entry);
+    d24_wrapper_ = msl::d24_fragment_wrapper(ps_source, desc_.ps.entry);
     if (!d24_wrapper_.ok) {
         log("D24 fragment depth refused (%s); using the rasterizer bias", d24_wrapper_.error.c_str());
         return;
@@ -1116,7 +1147,8 @@ void MetalRenderPipeline::build_rect() {
     rect_mode_ = desc_.rect;
     if (rect_mode_ != RectMode::vertex_expand) return;
     auto* vs_lib = static_cast<MetalLibrary*>(desc_.vs.library);
-    if (!vs_lib || vs_lib->source().empty()) {
+    const std::string vs_source = vs_lib ? vs_lib->read_source() : std::string();
+    if (!vs_lib || vs_source.empty()) {
         rect_wrapper_.error = "vertex library has no MSL source";
         rect_mode_ = RectMode::cpu_rewrite;
         static std::atomic<int> told{0};
@@ -1136,7 +1168,7 @@ void MetalRenderPipeline::build_rect() {
         }
         inputs.push_back({e.location, e.format, e.slot, e.offset});
     }
-    rect_wrapper_ = rect::generate_rect_wrapper(vs_lib->source(), desc_.vs.entry, inputs);
+    rect_wrapper_ = rect::generate_rect_wrapper(vs_source, desc_.vs.entry, inputs);
     if (!rect_wrapper_.ok) {
         log("rect wrapper refused (%s), falling back to cpu_rewrite", rect_wrapper_.error.c_str());
         rect_mode_ = RectMode::cpu_rewrite;
@@ -1176,7 +1208,7 @@ void MetalRenderPipeline::build() {
     if (scratch_trace::on()) {
         trace_info = "render";
         for (const auto& [stage, lib] : {std::pair{"vs", desc_.vs.library}, std::pair{"ps", desc_.ps.library}}) {
-            const std::string a = lib ? scratch_trace::private_arrays(lib->source()) : std::string();
+            const std::string a = lib ? scratch_trace::private_arrays(static_cast<MetalLibrary*>(lib)->read_source()) : std::string();
             if (!a.empty()) trace_info += std::string(", ") + stage + " " + a;
         }
     }
@@ -1232,7 +1264,7 @@ MetalComputePipeline::MetalComputePipeline(MetalDevice* device, const ComputePip
     threads_ = desc.threads;
     if (!threads_[0] || !threads_[1] || !threads_[2]) {
         auto* lib = static_cast<MetalLibrary*>(desc.cs.library);
-        auto wg = lib ? msl::workgroup_size(lib->source()) : std::nullopt;
+        auto wg = lib ? msl::workgroup_size(lib->read_source()) : std::nullopt;
         if (wg) {
             threads_ = *wg;
         } else {
@@ -1289,7 +1321,7 @@ void MetalComputePipeline::build() {
                       threads_[1], threads_[2], (unsigned long)pso.maxTotalThreadsPerThreadgroup,
                       (unsigned long)pso.threadExecutionWidth, (unsigned long)pso.staticThreadgroupMemoryLength);
         trace_info = buf;
-        const std::string a = desc_.cs.library ? scratch_trace::private_arrays(desc_.cs.library->source()) : std::string();
+        const std::string a = desc_.cs.library ? scratch_trace::private_arrays(static_cast<MetalLibrary*>(desc_.cs.library)->read_source()) : std::string();
         if (!a.empty()) trace_info += ", " + a;
     }
     pso_ = pso;
@@ -1311,7 +1343,7 @@ void MetalMeshPipeline::prepare() {
     auto threads_of = [](ShaderLibrary* l, std::array<std::uint32_t, 3> given) {
         if (given[0] && given[1] && given[2]) return given;
         auto* lib = static_cast<MetalLibrary*>(l);
-        auto wg = lib ? msl::workgroup_size(lib->source()) : std::nullopt;
+        auto wg = lib ? msl::workgroup_size(lib->read_source()) : std::nullopt;
         return wg ? *wg : std::array<std::uint32_t, 3>{1, 1, 1};
     };
     mesh_threads_ = threads_of(desc_.mesh.library, desc_.mesh_threads);
@@ -1321,17 +1353,18 @@ void MetalMeshPipeline::prepare() {
         finish_fail(Status::invalid_argument, "no mesh library", 0);
         return;
     }
-    if (ml->source().empty()) return;
-    estimate_ = msl::estimate_mesh(ml->source(), desc_.mesh.entry);
+    const std::string mesh_source = ml->read_source();
+    if (mesh_source.empty()) return;
+    estimate_ = msl::estimate_mesh(mesh_source, desc_.mesh.entry);
     if (!desc_.precheck || !estimate_.parsed) return;
     const DeviceCaps& caps = device_->caps();
     std::string vstruct;
     {
         const std::regex decl("mesh<\\s*(\\w+)\\s*,");
         std::smatch m;
-        if (std::regex_search(ml->source(), m, decl)) vstruct = m[1].str();
+        if (std::regex_search(mesh_source, m, decl)) vstruct = m[1].str();
     }
-    const std::uint32_t unique = msl::mesh_unique_scalars(ml->source(), vstruct);
+    const std::uint32_t unique = msl::mesh_unique_scalars(mesh_source, vstruct);
     if (estimate_.mesh_bytes > caps.max_mesh_bytes) {
         limit_ = {PipelineLimit::Kind::mesh_size, estimate_.mesh_bytes, caps.max_mesh_bytes, true,
                   "mesh size " + std::to_string(estimate_.mesh_bytes) + " B (" + std::to_string(estimate_.max_vertices) +
@@ -1427,7 +1460,7 @@ void MetalMeshPipeline::build() {
         trace_info = buf;
         for (const auto& [stage, lib] : {std::pair{"ms", desc_.mesh.library}, std::pair{"os", desc_.object.library},
                                          std::pair{"ps", desc_.ps.library}}) {
-            const std::string a = lib ? scratch_trace::private_arrays(lib->source()) : std::string();
+            const std::string a = lib ? scratch_trace::private_arrays(static_cast<MetalLibrary*>(lib)->read_source()) : std::string();
             if (!a.empty()) trace_info += std::string(", ") + stage + " " + a;
         }
     }
@@ -1984,12 +2017,13 @@ void MetalDevice::precompile(std::span<gpu::Pipeline* const> pipelines, Priority
 
 MeshEstimate MetalDevice::estimate_mesh(gpu::ShaderLibrary* library, const std::string& entry) const {
     auto* lib = static_cast<MetalLibrary*>(library);
-    if (!lib || lib->source().empty()) {
+    const std::string src = lib ? lib->read_source() : std::string();
+    if (!lib || src.empty()) {
         MeshEstimate e;
         e.error = "no MSL source";
         return e;
     }
-    return msl::estimate_mesh(lib->source(), entry);
+    return msl::estimate_mesh(src, entry);
 }
 
 std::unique_ptr<gpu::RenderPipeline> MetalDevice::create_render_pipeline(const RenderPipelineDesc& desc) {

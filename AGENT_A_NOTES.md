@@ -136,4 +136,23 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
    - `manifest.tsv`: **5.033 satır**, `3.342` benzersiz `.msl` (`383.83 MiB`), `0` eksik `cas/*.msl`; LAN `/manifest.json` toplam **5.925 dosya / 1.520,3 MiB** (`+249 MiB` delta, `0` `.plan.json`).
    - Not (eksik/gelecek): 126 `fspx_gfx` `ps` shader'ı `spirv-cross`'ta `PerVertexKHR decoration is not supported in MSL` ile atlandı (gerekirse `--f16-interp-fallback` ile eklenebilir); **6 `slot 57` kaynak ve 13 `kind-6` hash etkilenmedi**.
    - Not (Ajan B için): `engine/d3d12_metal/src/metal_shaders.cpp:205-218` iOS'ta `variant != ""` için `"not in the iOS shader pack"` döndürüyor; P1 `main0_o<code>`/`dual` varyantlarını üretmeden önce orada mağaza lookup desteği gerekecek.
-3. **UI (`be587e0`):** `ViewController.swift` içine **`Pairing Sıfırla`** butonu eklendi (`Wi-Fi Sync` satırı ikiye bölündü; `Documents/` altındaki tüm pairing dosyalarını silip yeniden seçtirir, otomatik boot etmez). CI run `51127892913` kuyrukta.
+3. **UI (`be587e0`):** `ViewController.swift` içine **`Pairing Sıfırla`** butonu eklendi (`Wi-Fi Sync` satırı ikiye bölündü; `Documents/` altındaki tüm pairing dosyalarını silip yeniden seçtirir, otomatik boot etmez). CI run `51127892913` kuyrukta `steps: []` ile iptal edildi (`failure`), aşağıdaki P0 push'u yeni build'i tetikleyecek.
+
+### Yeni Cihaz Testi Bulguları (eski IPA + yeni shader paketi, 5.925 dosya senkron)
+- **Büyük ilerleme:**
+  - `shader store: 5033 metallibs`, `5221 translated shaders (29 fspx, 1207 fspx_compute, 1397 fspx_gfx, 52 bvh, 12 exe)`.
+  - `slot 57 built through the 0x108 description (native_hashes.txt): 8968 ok 0 failed` (`8058` eksik).
+  - `slot 55 CreateDerivedPipelineState: 41545 ok 0 failed`.
+  - `slot 67 DeserializeComputePipelineStateX: 1207 ok 1482 failed` (gönderilen 1.207'nin tamamı geçti).
+  - `slot 86 CreatePipelineState: 14 ok 0 failed`.
+  - `anim.rpf`, `audio.rpf`, `levels.rpf`, `packs.rpf`, `data/ttdb/ui/ttdb_ui.ttpf` + `core_bvh4.rpf` + `core_licenses_data.rpf` streaming'ine ulaşıldı; **172 kare sunuldu** (`85 + 87` present, ~`8.6 fps`, GPU busy `%9.7`, `11.4 ms/frame`).
+  - RAM: `footprint 1565..1676 MiB / 2220 MiB (%76)`, `OS critical` altında hayatta kaldı.
+- **Kök Neden #1 (P0 Çökme) — Düzeltildi:**
+  - `32 MiB` ilk `CodeBuffer` (`0x10a20c000`) dolunca `StartLargerCodeBuffer()` ikinci `64 MiB` havuzu (`0x4000000`) istedi; düşük VA parçalandığı için `jit26_prepare_region(NULL, 0x4000000)` **`0x7bfd018000`** (~496 GiB) adresini döndürdü ve ilk blokta (`0x7bfd018004`, geçerli `adr x0, .-4` = `0x10ffffe0`) `esr=0x82000007/0x8200000f`, `metype=1 kcode=0x32` (`KERN_CODESIGN_ERROR`) verdi. (Karşılaştırma: `engine 2.log:295`'te `64 MiB` düşük VA `0x12d6d4000`'de sorunsuz çalışmıştı.)
+  - **Düzeltme:** `SharedCodeBufferManager.cpp` iOS `INITIAL_CODE_SIZE = 64 MiB`, `MAX_CODE_SIZE = 64 MiB`. `JITAllocator.c`: `madeira_early_va_claim()` `0x140000000` (`192 MiB`, exe `176.4 MiB`'ı kapsar) + üstünde `256 MiB` (`0x14c000000+`, `PROT_NONE`) JIT havuz rezervasyonu tutar; `ios_jit_release_early_window()` havuzu serbest bırakmaz; `ios_jit_alloc_rx_rw()` `>= 16 MiB` için buradan slot keser, kullanılmadıysa geri alır ve `>= 0x1000000000` yüksek VA uyarısı yazar.
+- **Kök Neden #2 (P0 Boş Ekran / Atlanan 2D Blit) — Düzeltildi:**
+  - `0361356` commit'inde `mtl_pipeline.mm:381-382` derleme sonrası `source_.clear(); source_.shrink_to_fit();` yapınca `VS_Blit_6e5520d1_Wrapped,PS_BlitColour_6e5520d1_Wrapped (rect list)` için `build_rect()` `vertex library has no MSL source` deyip indirect rect-list çizimlerini atladı (aynı sorun `build_d24`, `workgroup_size`, `estimate_mesh`, `mesh_unique_scalars`, `scratch_trace` için de vardı).
+  - **Düzeltme:** `gpu.h` `MslOptions::source_path` + `mtl_internal.h` `MetalLibrary::read_source()` + `metal_shaders.cpp` `o.source_path = msl_path` + `mtl_pipeline.mm` tüm derleme sonrası `source()` çağrılarını `read_source()`'a geçirdi. `source_` dosya destekli kütüphanelerde hâlâ derleme sonrası boşaltılır (0 MiB kalıcı RAM artışı), sadece gerektiğinde diskten okunur; bellek içi kütüphanelerde ise `source_` korunur.
+- **Kalan P1 shader eksikleri (crash + rect wrapper doğrulandıktan sonra bakılacak):**
+  - `slot 57`: `8058` eksik (`6710` block 0, `544` block 1, `804` block 2).
+  - `slot 67`: `1482` eksik (çoğu `> 8 KiB`).
