@@ -1544,8 +1544,9 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     gta6rt_ios_set_window_layer(metal_layer);
     std::string archive_dir = std::string(run_dir) + "/pipeline-archive";
     ios_set_env("LEONIDA_CONSOLE_PROFILE", "series-s");
-    ios_set_env("LEONIDA_TITLE_MEMORY_MB", "1280");
-    ios_set_env("LEONIDA_ARENA_MB", "128");
+    ios_set_env("LEONIDA_TITLE_MEMORY_MB", "1024");
+    ios_set_env("LEONIDA_ARENA_MB", "96");
+    ios_set_env("LEONIDA_XMEM_CONTIG_SLACK_MB", "16");
     ios_set_env("GTA6RT_GPU", "metal");
     ios_set_env("GTA6RT_METAL_TITLE_POOL", "0");
     ios_set_env("GTA6RT_XMEM_STATS", "console");
@@ -1560,8 +1561,11 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_METAL_COMPILE_LARGE", "1");
     ios_set_env("GTA6RT_METAL_ARCHIVE_CLOSE_S", "15");
     ios_set_env("GTA6RT_METAL_MACHINE_GUARD_MB", "0");
+    // Report GPU memory breakdown every 5s and malloc zones every 1s for iOS Jetsam visibility.
+    ios_set_env("GTA6RT_METAL_MEMORY_REPORT_S", "5");
+    ios_set_env("GTA6RT_METAL_MALLOC_TRACE", "1");
     // Bound deferred title-texture backing on 4 GiB iOS (default 0 is unlimited).
-    ios_set_env("GTA6RT_METAL_TITLE_BACK_MB", "256");
+    ios_set_env("GTA6RT_METAL_TITLE_BACK_MB", "128");
     // iOS shader pack has no separate "dual" variant rows; avoid unconditional PSO refusal.
     ios_set_env("GTA6RT_METAL_DUAL_SOURCE", "0");
     // Keep presents ordered with held queue work and forward console barrier slots 131/132.

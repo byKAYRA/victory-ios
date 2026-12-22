@@ -111,6 +111,8 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <malloc/malloc.h>
+#include <TargetConditionals.h>
+#include <gta6rt/gpu_memory.h>
 #include <gta6rt/os.h>
 
 namespace d3m {
@@ -10842,9 +10844,9 @@ public:
             std::lock_guard lock(probe_mutex());
             std::erase(probes(), this);
         }
-        gta6rt::pcache::forget(this);
+        if (registered_) gta6rt::pcache::forget(this);
         unregister();
-        if (code_bytes_) device_.arena_release(code_base_, code_bytes_, DeviceState::arena_shader);
+        if (cold_ && cold_->code_bytes) device_.arena_release(cold_->code_base, cold_->code_bytes, DeviceState::arena_shader);
         --live_pipeline_state_count;
     }
 
@@ -10871,19 +10873,20 @@ public:
         device_.context->remove_pipeline(id());
         unregistered_ = true;
     }
-    void set_cache_key(leonida::cached_pso::Key key) { cache_key_ = std::move(key); }
+    void set_cache_key(leonida::cached_pso::Key key) { cold().cache_key = std::move(key); }
     // make_refused_pipeline_state: registered with no pipeline, its uses skipped and counted under `reason`.
     void make_refused(bool compute, const std::string& reason) {
-        label_ = reason;
-        failed_ = true;
+        Cold& c = cold();
+        c.label = reason;
+        c.failed = true;
         if (compute) {
             leonida::MetalComputePipeline e;
-            e.name = label_.c_str();
+            e.name = c.label.c_str();
             e.refused = true;
             device_.context->add_pipeline(id(), e);
         } else {
             leonida::MetalGraphicsPipeline e;
-            e.name = label_.c_str();
+            e.name = c.label.c_str();
             e.refused = true;
             device_.context->add_graphics_pipeline(id(), e);
             is_graphics_ = true;
@@ -10895,7 +10898,16 @@ public:
     HRESULT STDMETHODCALLTYPE GetCachedBlob(ID3DBlob** blob) override {
         if (native_owner_) return native_owner_->GetCachedBlob(blob);
         if (!blob) return S_OK;
-        *blob = new CachedBlob(leonida::cached_pso::encode(device_.pso_identity, cache_key_));
+        leonida::cached_pso::Key key;
+        if (cold_ && !cold_->cache_key.empty()) {
+            key = cold_->cache_key;
+        } else if (pending_stream_kind_) {
+            const auto* record = rt::d3d12_xs::find_pso_record(this);
+            PipelineStream stream{};
+            if (record && SUCCEEDED(parse_pipeline_stream(record->desc(), stream)))
+                key = stream.has_cs ? pipeline_key(stream.compute) : pipeline_key(stream.graphics);
+        }
+        *blob = new CachedBlob(leonida::cached_pso::encode(device_.pso_identity, key));
         rt::com_thunk::patch_object_vtable(*blob, 5, "ID3DBlob");
         return S_OK;
     }
@@ -10934,7 +10946,12 @@ public:
                 const auto* record=rt::d3d12_xs::find_pso_record(this);
                 PipelineStream stream{};
                 HRESULT hr=record?parse_pipeline_stream(record->desc(),stream):E_INVALIDARG;
-                if(SUCCEEDED(hr))hr=stream.has_cs?create_compute(stream.compute):create_graphics(stream.graphics,&stream.ms,&stream.as);
+                if(SUCCEEDED(hr)) {
+                    Cold& c = cold();
+                    if (c.cache_key.empty())
+                        c.cache_key = stream.has_cs ? pipeline_key(stream.compute) : pipeline_key(stream.graphics);
+                    hr=stream.has_cs?create_compute(stream.compute):create_graphics(stream.graphics,&stream.ms,&stream.as);
+                }
             });
         }
         return registered_ && (is_graphics_==graphics);
@@ -11051,9 +11068,10 @@ public:
                 ++mesh_routes()[route.empty() || route == "-" ? "hw" : route];
             }
             if (m && m->mesh_route == "split64" && m->split.present && split_route_enabled()) {
-                split_mesh_ = true;
-                split_mesh_lib_ = m->split.mesh_metallib;
-                split_object_lib_ = m->split.object_metallib;
+                Cold& c = cold();
+                c.split_mesh = true;
+                c.split_mesh_lib = m->split.mesh_metallib;
+                c.split_object_lib = m->split.object_metallib;
             } else if (m && !m->mesh_route.empty() && m->mesh_route != "-" && m->mesh_route != "hw") {
                 return stream_unsupported(("mesh shader route " + m->mesh_route +
                                            (m->mesh_route == "split64" ? " (64-vertex split, GTA6RT_METAL_MESH_SPLIT=0)"
@@ -11062,6 +11080,7 @@ public:
             }
         }
 
+        Cold& c = cold();
         gpu::RenderPipelineDesc& r = render_desc();
         r.rt_count = desc.NumRenderTargets;
         for (UINT i = 0; i < desc.NumRenderTargets; ++i) {
@@ -11098,7 +11117,7 @@ public:
             t.write_mask = b.RenderTargetWriteMask;
             const auto src1 = [](D3D12_BLEND f) { return f >= D3D12_BLEND_SRC1_COLOR && f <= D3D12_BLEND_INV_SRC1_ALPHA; };
             if (b.BlendEnable && (src1(b.SrcBlend) || src1(b.DestBlend) || src1(b.SrcBlendAlpha) || src1(b.DestBlendAlpha)))
-                dual_source_ = true;
+                c.dual_source = true;
         }
         const auto& rs = desc.RasterizerState;
         r.raster.cull = gpu::CullMode(std::uint32_t(rs.CullMode));
@@ -11133,7 +11152,7 @@ public:
                                                                         : gpu::TopologyType(topology_type);
         r.rect = gpu::RectMode::vertex_expand;
         r.d24 = gpu::D24Mode::rasterizer;
-        topology_type_ = topology_type;
+        c.topology_type = topology_type;
         UINT slot_end[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT] = {};
         for (UINT i = 0; !mesh && i < desc.InputLayout.NumElements; ++i) {
             const D3D12_INPUT_ELEMENT_DESC& element = desc.InputLayout.pInputElementDescs[i];
@@ -11175,38 +11194,38 @@ public:
             md.depth_stencil = r.depth_stencil;
             md.mesh_threads = stages[0].entry->local_size;
         }
-        stage_names_[0] = stages[0].entry->name;
-        stage_kinds_[0] = mesh ? "ms" : "vs";
-        if (stages[1].entry) stage_names_[1] = stages[1].entry->name;
+        c.stage_names[0] = stages[0].entry->name;
+        c.stage_kinds[0] = mesh ? "ms" : "vs";
+        if (stages[1].entry) c.stage_names[1] = stages[1].entry->name;
         if (code_stage) {
             VkDeviceSize offset = 0;
             if (!device_.arena_allocate(code_stage->fssm.size(), 256, offset, DeviceState::arena_shader))
                 return E_OUTOFMEMORY;
             std::memcpy(device_.arena.mapped + offset, code_stage->fssm.data(), code_stage->fssm.size());
-            code_bytes_ = code_stage->fssm.size();
-            code_base_ = offset;
+            c.code_bytes = code_stage->fssm.size();
+            c.code_base = offset;
         }
-        label_ = stage_names_[0] + (stage_names_[1].empty() ? "" : "," + stage_names_[1]);
-        mesh_pipeline_ = mesh;
+        c.label = c.stage_names[0] + (c.stage_names[1].empty() ? "" : "," + c.stage_names[1]);
+        c.mesh_pipeline = mesh;
         // GTA6RT_METAL_MESH_PROBE=N (milestone 5): the first N mesh PSOs build their Metal mesh pipeline at creation,
         // at background priority, instead of at a first draw these screens never reach; the exit report counts
         // what Metal made of them.
         if (mesh && probe_budget().load(std::memory_order_relaxed) > 0 && probe_budget().fetch_sub(1) > 0) probed_ = true;
         leonida::MetalGraphicsPipeline entry;
-        entry.code_base = code_base_;
-        entry.topology_type = topology_type_;
-        entry.name = label_.c_str();
+        entry.code_base = c.code_base;
+        entry.topology_type = c.topology_type;
+        entry.name = c.label.c_str();
         entry.owner = this;
         entry.ensure = &PipelineState::ensure_built_thunk;
         entry.used = used_slot();
         device_.context->add_graphics_pipeline(id(), entry);
         registered_ = true;
         is_graphics_ = true;
-        if (split_mesh_ || dual_source_) {
+        if (c.split_mesh || c.dual_source) {
         } else if (mesh) {
-            gta6rt::pcache::created(this, cache_key_, label_, mesh_desc(), stage_names_[0], stage_names_[1]);
+            gta6rt::pcache::created(this, c.cache_key, c.label, mesh_desc(), c.stage_names[0], c.stage_names[1]);
         } else {
-            gta6rt::pcache::created(this, cache_key_, label_, r, stage_names_[0], stage_names_[1]);
+            gta6rt::pcache::created(this, c.cache_key, c.label, r, c.stage_names[0], c.stage_names[1]);
         }
         if (probed_) {
             {
@@ -11258,28 +11277,29 @@ public:
                 at += n + (end ? 1 : 0);
             }
         }
+        Cold& c = cold();
         compute_desc().threads = entry->local_size;
-        stage_names_[0] = entry->name;
-        stage_kinds_[0] = "cs";
+        c.stage_names[0] = entry->name;
+        c.stage_kinds[0] = "cs";
         if (entry->uses_code_base || !entry->code_base_known) {
             const std::vector<std::uint8_t> code = program.bytes;
             VkDeviceSize offset = 0;
             if (!device_.arena_allocate(code.size(), 256, offset, DeviceState::arena_shader)) return E_OUTOFMEMORY;
             std::memcpy(device_.arena.mapped + offset, code.data(), code.size());
-            code_bytes_ = code.size();
-            code_base_ = offset;
+            c.code_bytes = code.size();
+            c.code_base = offset;
         }
-        label_ = entry->name;
+        c.label = entry->name;
         leonida::MetalComputePipeline e;
-        e.code_base = code_base_;
-        e.name = label_.c_str();
+        e.code_base = c.code_base;
+        e.name = c.label.c_str();
         e.owner = this;
         e.ensure = &PipelineState::ensure_built_thunk;
         e.used = used_slot();
         device_.context->add_pipeline(id(), e);
         registered_ = true;
         is_graphics_ = false;
-        gta6rt::pcache::created(this, cache_key_, label_, compute_desc(), stage_names_[0]);
+        gta6rt::pcache::created(this, c.cache_key, c.label, compute_desc(), c.stage_names[0]);
         return S_OK;
     }
 
@@ -11318,40 +11338,42 @@ public:
 
     bool demand_release(std::uint32_t now_ms, std::uint32_t idle_ms, std::vector<std::shared_ptr<void>>& retired) {
         namespace gpu = leonida::gpu;
-        std::unique_lock lock(build_mutex_, std::try_to_lock);
-        if (!lock.owns_lock() || !built_ || failed_ || probed_ || native_owner_ || !registered_ || unregistered_) return false;
+        if (!cold_ || probed_ || native_owner_ || !registered_ || unregistered_) return false;
+        Cold& c = *cold_;
+        std::unique_lock lock(c.build_mutex, std::try_to_lock);
+        if (!lock.owns_lock() || !c.built || c.failed) return false;
         if (std::uint32_t(now_ms - used_ms_.load(std::memory_order_relaxed)) < idle_ms) return false;
-        const bool compute = stage_kinds_[0][0] == 'c';
-        const gpu::Pipeline* main = compute ? static_cast<const gpu::Pipeline*>(compute_pipeline_.get())
-                                    : mesh_pipeline_ ? static_cast<const gpu::Pipeline*>(mesh_pso_.get())
-                                                     : static_cast<const gpu::Pipeline*>(render_pipeline_.get());
+        const bool compute = c.stage_kinds[0][0] == 'c';
+        const gpu::Pipeline* main = compute ? static_cast<const gpu::Pipeline*>(c.compute_pipeline.get())
+                                    : c.mesh_pipeline ? static_cast<const gpu::Pipeline*>(c.mesh_pso.get())
+                                                      : static_cast<const gpu::Pipeline*>(c.render_pipeline.get());
         if (!main || main->state() != gpu::PipelineState::ready) return false;
-        if (rect_pipeline_ && rect_pipeline_->state() != gpu::PipelineState::ready) return false;
+        if (c.rect_pipeline && c.rect_pipeline->state() != gpu::PipelineState::ready) return false;
         if (compute) {
             leonida::MetalComputePipeline e;
-            e.code_base = code_base_;
-            e.name = label_.c_str();
+            e.code_base = c.code_base;
+            e.name = c.label.c_str();
             e.owner = this;
             e.ensure = &PipelineState::ensure_built_thunk;
             e.used = used_slot();
             device_.context->add_pipeline(id(), e);
         } else {
             leonida::MetalGraphicsPipeline e;
-            e.code_base = code_base_;
-            e.topology_type = topology_type_;
-            e.name = label_.c_str();
+            e.code_base = c.code_base;
+            e.topology_type = c.topology_type;
+            e.name = c.label.c_str();
             e.owner = this;
             e.ensure = &PipelineState::ensure_built_thunk;
             e.used = used_slot();
             device_.context->add_graphics_pipeline(id(), e);
         }
         gta6rt::pcache::forget(this);
-        if (compute_pipeline_) retired.push_back(std::shared_ptr<gpu::ComputePipeline>(std::move(compute_pipeline_)));
-        if (mesh_pso_) retired.push_back(std::shared_ptr<gpu::MeshPipeline>(std::move(mesh_pso_)));
-        if (render_pipeline_) retired.push_back(std::shared_ptr<gpu::RenderPipeline>(std::move(render_pipeline_)));
-        if (rect_pipeline_) retired.push_back(std::shared_ptr<gpu::RenderPipeline>(std::move(rect_pipeline_)));
-        built_ = false;
-        released_ = true;
+        if (c.compute_pipeline) retired.push_back(std::shared_ptr<gpu::ComputePipeline>(std::move(c.compute_pipeline)));
+        if (c.mesh_pso) retired.push_back(std::shared_ptr<gpu::MeshPipeline>(std::move(c.mesh_pso)));
+        if (c.render_pipeline) retired.push_back(std::shared_ptr<gpu::RenderPipeline>(std::move(c.render_pipeline)));
+        if (c.rect_pipeline) retired.push_back(std::shared_ptr<gpu::RenderPipeline>(std::move(c.rect_pipeline)));
+        c.built = false;
+        c.released = true;
         return true;
     }
 
@@ -11411,73 +11433,74 @@ public:
 
     bool ensure_built() {
         namespace gpu = leonida::gpu;
-        std::lock_guard lock(build_mutex_);
-        if (built_) return true;
-        if (failed_) return false;
+        Cold& c = cold();
+        std::lock_guard lock(c.build_mutex);
+        if (c.built) return true;
+        if (c.failed) return false;
         auto& shaders = *device_.shaders;
         gpu::ShaderRef refs[2];
         for (int i = 0; i < 2; ++i) {
-            if (stage_names_[i].empty()) continue;
-            const char* kind = i == 1 ? "ps" : stage_kinds_[0];
+            if (c.stage_names[i].empty()) continue;
+            const char* kind = i == 1 ? "ps" : c.stage_kinds[0];
             bool pending = false;
             std::string error;
-            if (i == 0 && split_mesh_) {
-                shaders.note_row(stage_names_[0]);
-                auto split = shaders.load_relative(split_mesh_lib_, &error);
-                auto object = split.library ? shaders.load_relative(split_object_lib_, &error) : split;
+            if (i == 0 && c.split_mesh) {
+                shaders.note_row(c.stage_names[0]);
+                auto split = shaders.load_relative(c.split_mesh_lib, &error);
+                auto object = split.library ? shaders.load_relative(c.split_object_lib, &error) : split;
                 if (!split.library || !object.library) return fail(("split64 library: " + error).c_str());
-                libraries_[0] = split.library;
-                object_library_ = object.library;
+                c.libraries[0] = split.library;
+                c.object_library = object.library;
                 refs[0] = {split.library.get(), split.entry};
-                object_ref_ = {object.library.get(), object.entry};
+                c.object_ref = {object.library.get(), object.entry};
                 continue;
             }
-            auto lib = shaders.find(stage_names_[i], kind, nullptr, &pending, &error,
-                                    i == 1 && dual_source_ && dual_variant_enabled() ? "dual" : "");
+            auto lib = shaders.find(c.stage_names[i], kind, nullptr, &pending, &error,
+                                    i == 1 && c.dual_source && dual_variant_enabled() ? "dual" : "");
             if (!lib.library) {
                 if (!pending) {
-                    failed_ = true;
-                    leonida::run_counters::refused("no Metal library for " + stage_names_[i] + ": " + error);
-                    if (first_diagnostic("no Metal library for a shader", int(i)) || first_diagnostic(stage_names_[i].c_str(), 0))
-                        std::fprintf(stderr, "[rt] d3d12-metal: no Metal library for %s: %s\n", stage_names_[i].c_str(),
+                    c.failed = true;
+                    leonida::run_counters::refused("no Metal library for " + c.stage_names[i] + ": " + error);
+                    if (first_diagnostic("no Metal library for a shader", int(i)) || first_diagnostic(c.stage_names[i].c_str(), 0))
+                        std::fprintf(stderr, "[rt] d3d12-metal: no Metal library for %s: %s\n", c.stage_names[i].c_str(),
                                      error.c_str());
                     publish_refused("no Metal library: " + error.substr(0, 100));
                 }
                 return false;
             }
-            libraries_[i] = lib.library;
+            c.libraries[i] = lib.library;
             refs[i] = {lib.library.get(), lib.entry};
         }
-        if (stage_kinds_[0][0] == 'c') {
+        if (c.stage_kinds[0][0] == 'c') {
             compute_desc().cs = refs[0];
             compute_desc().root = device_.root_layout.get();
             compute_desc().mode = gpu::CompileMode::async;
             compute_desc().not_ready = gpu::NotReady::skip;
             compute_desc().priority = gpu::Priority::demand;
-            compute_desc().label = label_.c_str();
+            compute_desc().label = c.label.c_str();
             std::string refused;
-            compute_pipeline_ = gta6rt::pcache::direct_enabled()
-                                    ? gta6rt::pcache::make_compute(*device_.gpu, compute_desc(), this, stage_names_[0], &refused)
-                                    : gta6rt::pcache::make_compute(*device_.gpu, compute_desc(), this, stage_names_[0]);
-            if (!compute_pipeline_)
+            c.compute_pipeline = gta6rt::pcache::direct_enabled()
+                                     ? gta6rt::pcache::make_compute(*device_.gpu, compute_desc(), this, c.stage_names[0], &refused)
+                                     : gta6rt::pcache::make_compute(*device_.gpu, compute_desc(), this, c.stage_names[0]);
+            if (!c.compute_pipeline)
                 return fail(refused.empty() ? "compute pipeline creation failed"
                                             : ("refused by Metal for this archive before: " + refused).c_str());
             leonida::MetalComputePipeline e;
-            e.pipeline = compute_pipeline_.get();
-            e.code_base = code_base_;
-            e.name = label_.c_str();
+            e.pipeline = c.compute_pipeline.get();
+            e.code_base = c.code_base;
+            e.name = c.label.c_str();
             e.used = used_slot();
             device_.context->add_pipeline(id(), e);
-        } else if (mesh_pipeline_) {
+        } else if (c.mesh_pipeline) {
             mesh_desc().mesh = refs[0];
             if (refs[1].library) mesh_desc().ps = refs[1];
             mesh_desc().root = device_.root_layout.get();
             mesh_desc().mode = gpu::CompileMode::async;
             mesh_desc().not_ready = gpu::NotReady::skip;
             mesh_desc().priority = probed_ ? gpu::Priority::background : gpu::Priority::demand;
-            mesh_desc().label = label_.c_str();
-            if (split_mesh_) {
-                mesh_desc().object = object_ref_;
+            mesh_desc().label = c.label.c_str();
+            if (c.split_mesh) {
+                mesh_desc().object = c.object_ref;
                 mesh_desc().payload_bytes = 24;
                 mesh_desc().object_threads = {1, 1, 1};
                 mesh_desc().mesh_threads = {128, 1, 1};
@@ -11489,26 +11512,26 @@ public:
                 ++mesh_build_failed();
                 return fail("split64 row of the shader store changed since the PSO was created (pipeline cache key)");
             }
-            if (probed_ || ((split_mesh_ || dual_source_) && !direct))
-                mesh_pso_ = device_.gpu->create_mesh_pipeline(mesh_desc());
+            if (probed_ || ((c.split_mesh || c.dual_source) && !direct))
+                c.mesh_pso = device_.gpu->create_mesh_pipeline(mesh_desc());
             else if (direct)
-                mesh_pso_ = gta6rt::pcache::make_mesh(*device_.gpu, mesh_desc(), this, stage_names_[0], stage_names_[1], variant,
-                                                      &refused);
+                c.mesh_pso = gta6rt::pcache::make_mesh(*device_.gpu, mesh_desc(), this, c.stage_names[0], c.stage_names[1], variant,
+                                                       &refused);
             else
-                mesh_pso_ = gta6rt::pcache::make_mesh(*device_.gpu, mesh_desc(), this, stage_names_[0], stage_names_[1]);
-            if (mesh_pso_ && split_mesh_) ++split_built();
-            if (!mesh_pso_) {
+                c.mesh_pso = gta6rt::pcache::make_mesh(*device_.gpu, mesh_desc(), this, c.stage_names[0], c.stage_names[1]);
+            if (c.mesh_pso && c.split_mesh) ++split_built();
+            if (!c.mesh_pso) {
                 ++mesh_build_failed();
                 return fail(refused.empty() ? "mesh pipeline creation failed"
                                             : ("refused by Metal for this archive before: " + refused).c_str());
             }
             ++mesh_built();
             leonida::MetalGraphicsPipeline e;
-            e.mesh = mesh_pso_.get();
-            e.split = split_mesh_;
-            e.code_base = code_base_;
-            e.topology_type = topology_type_;
-            e.name = label_.c_str();
+            e.mesh = c.mesh_pso.get();
+            e.split = c.split_mesh;
+            e.code_base = c.code_base;
+            e.topology_type = c.topology_type;
+            e.name = c.label.c_str();
             e.used = used_slot();
             device_.context->add_graphics_pipeline(id(), e);
         } else {
@@ -11518,45 +11541,46 @@ public:
             render_desc().mode = gpu::CompileMode::async;
             render_desc().not_ready = gpu::NotReady::skip;
             render_desc().priority = gpu::Priority::demand;
-            render_desc().label = label_.c_str();
+            render_desc().label = c.label.c_str();
             const bool direct = gta6rt::pcache::direct_enabled();
             std::string refused;
             gta6rt::pcache::Variant variant;
             if (direct) pcache_variant(variant);
-            if (dual_source_ && !direct)
-                render_pipeline_ = device_.gpu->create_render_pipeline(render_desc());
+            if (c.dual_source && !direct)
+                c.render_pipeline = device_.gpu->create_render_pipeline(render_desc());
             else if (direct)
-                render_pipeline_ = gta6rt::pcache::make_render(*device_.gpu, render_desc(), this, stage_names_[0],
-                                                               stage_names_[1], variant, &refused);
+                c.render_pipeline = gta6rt::pcache::make_render(*device_.gpu, render_desc(), this, c.stage_names[0],
+                                                                c.stage_names[1], variant, &refused);
             else
-                render_pipeline_ = gta6rt::pcache::make_render(*device_.gpu, render_desc(), this, stage_names_[0], stage_names_[1]);
-            if (!render_pipeline_)
+                c.render_pipeline = gta6rt::pcache::make_render(*device_.gpu, render_desc(), this, c.stage_names[0], c.stage_names[1]);
+            if (!c.render_pipeline)
                 return fail(refused.empty() ? "render pipeline creation failed"
                                             : ("refused by Metal for this archive before: " + refused).c_str());
             publish_render();
         }
-        built_ = true;
+        c.built = true;
         if (demand_release_s() > 0) {
             used_ms_.store(leonida::pipeline_use_clock_ms(), std::memory_order_relaxed);
-            if (released_) {
-                released_ = false;
+            if (c.released) {
+                c.released = false;
                 demand_stats().remade.fetch_add(1, std::memory_order_relaxed);
             }
         }
-        leonida::run_counters::add(stage_kinds_[0][0] == 'c' ? leonida::run_counters::counters().vk_compute_built
-                                                             : leonida::run_counters::counters().vk_graphics_built);
+        leonida::run_counters::add(c.stage_kinds[0][0] == 'c' ? leonida::run_counters::counters().vk_compute_built
+                                                              : leonida::run_counters::counters().vk_graphics_built);
         return true;
     }
 
     void publish_render() {
+        Cold& c = cold();
         leonida::MetalGraphicsPipeline e;
-        e.render = render_pipeline_.get();
-        e.rect = rect_pipeline_.get();
+        e.render = c.render_pipeline.get();
+        e.rect = c.rect_pipeline.get();
         e.ensure_rect = &PipelineState::ensure_rect_thunk;
         e.owner = this;
-        e.code_base = code_base_;
-        e.topology_type = topology_type_;
-        e.name = label_.c_str();
+        e.code_base = c.code_base;
+        e.topology_type = c.topology_type;
+        e.name = c.label.c_str();
         e.used = used_slot();
         device_.context->add_graphics_pipeline(id(), e);
     }
@@ -11564,26 +11588,27 @@ public:
     // vertex-stage wrapper, or rewrites it on the CPU when the vertex function cannot be wrapped).
     static bool ensure_rect_thunk(void* self) { return static_cast<PipelineState*>(self)->ensure_rect(); }
     bool ensure_rect() {
-        std::lock_guard lock(build_mutex_);
-        if (rect_pipeline_) return true;
-        if (rect_failed_ || !built_ || mesh_pipeline_ || stage_kinds_[0][0] == 'c') return false;
+        Cold& c = cold();
+        std::lock_guard lock(c.build_mutex);
+        if (c.rect_pipeline) return true;
+        if (c.rect_failed || !c.built || c.mesh_pipeline || c.stage_kinds[0][0] == 'c') return false;
         leonida::gpu::RenderPipelineDesc d = render_desc();
         d.topology = leonida::gpu::TopologyType::rectangle;
         d.rect = leonida::gpu::RectMode::vertex_expand;
-        rect_label_ = label_ + " (rect list)";
-        d.label = rect_label_.c_str();
+        c.rect_label = c.label + " (rect list)";
+        d.label = c.rect_label.c_str();
         std::string refused;
         if (gta6rt::pcache::direct_enabled()) {
             gta6rt::pcache::Variant variant;
             pcache_variant(variant);
-            rect_pipeline_ = gta6rt::pcache::make_render(*device_.gpu, d, this, stage_names_[0], stage_names_[1], variant,
-                                                         &refused);
+            c.rect_pipeline = gta6rt::pcache::make_render(*device_.gpu, d, this, c.stage_names[0], c.stage_names[1], variant,
+                                                          &refused);
         } else {
-            rect_pipeline_ = gta6rt::pcache::make_render(*device_.gpu, d, this, stage_names_[0], stage_names_[1]);
+            c.rect_pipeline = gta6rt::pcache::make_render(*device_.gpu, d, this, c.stage_names[0], c.stage_names[1]);
         }
-        if (!rect_pipeline_) {
-            rect_failed_ = true;
-            std::fprintf(stderr, "[rt] d3d12-metal: rect-list variant refused: %s%s%s\n", label_.c_str(),
+        if (!c.rect_pipeline) {
+            c.rect_failed = true;
+            std::fprintf(stderr, "[rt] d3d12-metal: rect-list variant refused: %s%s%s\n", c.label.c_str(),
                          refused.empty() ? "" : ": refused by Metal for this archive before: ", refused.c_str());
             return false;
         }
@@ -11596,14 +11621,16 @@ public:
     // PSO was created with.
     bool pcache_variant(gta6rt::pcache::Variant& v) const {
         v = {};
-        v.dual = dual_source_ && dual_variant_enabled() && !stage_names_[1].empty();
-        if (!split_mesh_) return true;
-        const auto* m = device_.shaders ? device_.shaders->manifest_entry(stage_names_[0]) : nullptr;
-        if (!m || !m->split.present || m->split.mesh_metallib != split_mesh_lib_ ||
-            m->split.object_metallib != split_object_lib_)
+        if (!cold_) return true;
+        const Cold& c = *cold_;
+        v.dual = c.dual_source && dual_variant_enabled() && !c.stage_names[1].empty();
+        if (!c.split_mesh) return true;
+        const auto* m = device_.shaders ? device_.shaders->manifest_entry(c.stage_names[0]) : nullptr;
+        if (!m || !m->split.present || m->split.mesh_metallib != c.split_mesh_lib ||
+            m->split.object_metallib != c.split_object_lib)
             return false;
-        v.split = gta6rt::pcache::split_content(m->split.chunks, m->split.vmax, m->split.pmax, split_mesh_lib_,
-                                                split_object_lib_);
+        v.split = gta6rt::pcache::split_content(m->split.chunks, m->split.vmax, m->split.pmax, c.split_mesh_lib,
+                                                c.split_object_lib);
         return true;
     }
     static std::atomic<long>& probe_budget() {
@@ -11628,21 +11655,23 @@ public:
         std::map<std::string, std::uint64_t> by;
         std::map<std::string, std::string> example;
         for (PipelineState* p : probes()) {
+            if (!p->cold_) continue;
+            Cold& c = *p->cold_;
             std::string key, why;
-            std::lock_guard build(p->build_mutex_);
-            if (!p->mesh_pso_) {
-                key = p->failed_ ? "no Metal pipeline (no library or refused)" : "library still building";
+            std::lock_guard build(c.build_mutex);
+            if (!c.mesh_pso) {
+                key = c.failed ? "no Metal pipeline (no library or refused)" : "library still building";
             } else {
-                switch (p->mesh_pso_->state()) {
+                switch (c.mesh_pso->state()) {
                 case leonida::gpu::PipelineState::ready: key = "ready"; break;
                 case leonida::gpu::PipelineState::failed:
-                    key = "failed: " + p->mesh_pso_->error().substr(0, 120);
+                    key = "failed: " + c.mesh_pso->error().substr(0, 120);
                     break;
                 default: key = "compiling"; break;
                 }
             }
             ++by[key];
-            if (!example.count(key)) example[key] = p->label_;
+            if (!example.count(key)) example[key] = c.label;
         }
         std::string out = std::to_string(probes().size()) + " probed";
         for (const auto& [k, n] : by) out += "; " + k + ": " + std::to_string(n) + " (e.g. " + example[k] + ")";
@@ -11702,70 +11731,79 @@ public:
 
 private:
     bool fail(const char* why) {
-        failed_ = true;
-        leonida::run_counters::refused(std::string(why) + " (" + label_ + ")");
-        std::fprintf(stderr, "[rt] d3d12-metal: %s: %s\n", why, label_.c_str());
+        Cold& c = cold();
+        c.failed = true;
+        leonida::run_counters::refused(std::string(why) + " (" + c.label + ")");
+        std::fprintf(stderr, "[rt] d3d12-metal: %s: %s\n", why, c.label.c_str());
         publish_refused(why);
         return false;
     }
     void publish_refused(std::string reason) {
-        fail_reason_ = std::move(reason);
-        if (stage_kinds_[0][0] == 'c') {
+        Cold& c = cold();
+        c.fail_reason = std::move(reason);
+        if (c.stage_kinds[0][0] == 'c') {
             leonida::MetalComputePipeline e;
-            e.name = fail_reason_.c_str();
+            e.name = c.fail_reason.c_str();
             e.refused = true;
             device_.context->add_pipeline(id(), e);
         } else {
             leonida::MetalGraphicsPipeline e;
-            e.name = fail_reason_.c_str();
+            e.name = c.fail_reason.c_str();
             e.refused = true;
             device_.context->add_graphics_pipeline(id(), e);
         }
     }
 
-    DeviceState& device_;
-    std::shared_ptr<PipelineState> native_owner_;
-    std::once_flag native_source_once_;
-    bool native_source_ready_ = false;
-    std::once_flag resolve_stream_once_;
-    unsigned pending_stream_kind_ = 0;
-    leonida::cached_pso::Key cache_key_;
-    bool registered_ = false, unregistered_ = false, is_graphics_ = false;
-    std::string stage_names_[2];
-    const char* stage_kinds_[1] = {"vs"};
-    std::string label_;
-    bool mesh_pipeline_ = false;
-    std::uint32_t topology_type_ = 0;
-    // Allocated at construction, or with GTA6RT_METAL_MALLOC_CUT only the one the pipeline's kind fills: a title has
-    // tens of thousands of pipeline states and most never get a Metal pipeline.
-    std::unique_ptr<leonida::gpu::RenderPipelineDesc> render_;
-    std::unique_ptr<leonida::gpu::MeshPipelineDesc> mesh_;
-    std::unique_ptr<leonida::gpu::ComputePipelineDesc> compute_;
+    // Cold/build-only state allocated lazily when a PSO is resolved, built, or refused: the title creates 50k+
+    // PSOs at boot and only binds a small fraction, keeping unbuilt PipelineState objects compact in malloc.
+    struct Cold {
+        leonida::cached_pso::Key cache_key;
+        std::string stage_names[2];
+        const char* stage_kinds[1] = {"vs"};
+        std::string label;
+        bool mesh_pipeline = false;
+        std::uint32_t topology_type = 0;
+        std::unique_ptr<leonida::gpu::RenderPipelineDesc> render;
+        std::unique_ptr<leonida::gpu::MeshPipelineDesc> mesh;
+        std::unique_ptr<leonida::gpu::ComputePipelineDesc> compute;
+        std::mutex build_mutex;
+        bool built = false, failed = false, released = false;
+        std::shared_ptr<leonida::gpu::ShaderLibrary> libraries[2];
+        std::unique_ptr<leonida::gpu::RenderPipeline> render_pipeline;
+        std::unique_ptr<leonida::gpu::RenderPipeline> rect_pipeline;
+        std::string rect_label;
+        bool rect_failed = false;
+        std::unique_ptr<leonida::gpu::MeshPipeline> mesh_pso;
+        std::unique_ptr<leonida::gpu::ComputePipeline> compute_pipeline;
+        bool split_mesh = false, dual_source = false;
+        std::string fail_reason;
+        std::string split_mesh_lib, split_object_lib;
+        std::shared_ptr<leonida::gpu::ShaderLibrary> object_library;
+        leonida::gpu::ShaderRef object_ref;
+        VkDeviceSize code_base = 0;
+        std::size_t code_bytes = 0;
+    };
+    Cold& cold() {
+        if (!cold_) cold_ = std::make_unique<Cold>();
+        return *cold_;
+    }
     template<class T> static T& desc_of(std::unique_ptr<T>& p) {
         if (!p) p = std::make_unique<T>();
         return *p;
     }
-    leonida::gpu::RenderPipelineDesc& render_desc() { return desc_of(render_); }
-    leonida::gpu::MeshPipelineDesc& mesh_desc() { return desc_of(mesh_); }
-    leonida::gpu::ComputePipelineDesc& compute_desc() { return desc_of(compute_); }
-    std::mutex build_mutex_;
-    bool built_ = false, failed_ = false, released_ = false, demand_listed_ = false;
+    leonida::gpu::RenderPipelineDesc& render_desc() { return desc_of(cold().render); }
+    leonida::gpu::MeshPipelineDesc& mesh_desc() { return desc_of(cold().mesh); }
+    leonida::gpu::ComputePipelineDesc& compute_desc() { return desc_of(cold().compute); }
+
+    DeviceState& device_;
+    std::shared_ptr<PipelineState> native_owner_;
+    std::once_flag native_source_once_;
+    std::once_flag resolve_stream_once_;
+    std::unique_ptr<Cold> cold_;
     std::atomic<std::uint32_t> used_ms_{0};
-    std::shared_ptr<leonida::gpu::ShaderLibrary> libraries_[2];
-    std::unique_ptr<leonida::gpu::RenderPipeline> render_pipeline_;
-    std::unique_ptr<leonida::gpu::RenderPipeline> rect_pipeline_;
-    std::string rect_label_;
-    bool probed_ = false;
-    bool rect_failed_ = false;
-    std::unique_ptr<leonida::gpu::MeshPipeline> mesh_pso_;
-    std::unique_ptr<leonida::gpu::ComputePipeline> compute_pipeline_;
-    bool split_mesh_ = false, dual_source_ = false;
-    std::string fail_reason_;
-    std::string split_mesh_lib_, split_object_lib_;
-    std::shared_ptr<leonida::gpu::ShaderLibrary> object_library_;
-    leonida::gpu::ShaderRef object_ref_;
-    VkDeviceSize code_base_ = 0;
-    std::size_t code_bytes_ = 0;
+    std::uint8_t pending_stream_kind_ = 0;
+    bool native_source_ready_ = false, registered_ = false, unregistered_ = false, is_graphics_ = false;
+    bool demand_listed_ = false, probed_ = false;
 };
 
 void key_root_signature(leonida::cached_pso::KeyBuilder& key, ID3D12RootSignature* signature) {
@@ -13386,6 +13424,8 @@ namespace {
 // archives are written.
 std::mutex live_devices_mutex;
 std::vector<DeviceState*> live_devices;
+class Device;
+std::vector<Device*> live_device_objects;
 
 class Device final
     : public Object<Device, ID3D12Device11Stubs, ID3D12Object, ID3D12Device, ID3D12Device1, ID3D12Device2,
@@ -13408,6 +13448,7 @@ public:
         {
             std::lock_guard lock(live_devices_mutex);
             live_devices.push_back(&state_);
+            live_device_objects.push_back(this);
         }
         const auto& caps = state_.gpu->caps();
         state_.info.mesh_shader = caps.mesh_shaders;
@@ -15510,6 +15551,7 @@ public:
     ~Device() override {
         {
             std::lock_guard lock(live_devices_mutex);
+            std::erase(live_device_objects, this);
             std::erase(live_devices, &state_);
         }
         leonida::value_sink::clear_arena(&state_);
@@ -15541,6 +15583,68 @@ public:
         if (state_.shaders) state_.shaders->stop(2000);
         state_.upload_queue.reset();
         state_.report_arena();
+    }
+
+    void fill_gpu_bytes(gta6rt_gpu_bytes& out) const {
+        if (!state_.gpu) return;
+        namespace L = leonida::metal_ledger;
+        const auto mb = state_.gpu->memory_budget();
+        const auto& s = L::state();
+        auto cat = [&](L::Category c) -> uint64_t {
+            const std::int64_t v = s.bytes[c].load(std::memory_order_relaxed);
+            return v > 0 ? uint64_t(v) : 0;
+        };
+        std::int64_t tagged = 0, objects = 0;
+        for (int c = 0; c < L::kCount; ++c) {
+            tagged += s.bytes[c].load(std::memory_order_relaxed);
+            objects += s.count[c].load(std::memory_order_relaxed);
+        }
+        const uint64_t swapchain = mb.bytes[std::size_t(leonida::gpu::MemoryCategory::swapchain)];
+        const uint64_t host_win = mb.bytes[std::size_t(leonida::gpu::MemoryCategory::host_window)];
+        const std::int64_t untagged = std::max<std::int64_t>(
+            0, std::int64_t(mb.device_allocated) - tagged - std::int64_t(swapchain) - std::int64_t(host_win));
+        out.valid = 1;
+        out.title_copies = cat(L::title_copy);
+        out.render_targets = cat(L::render_target);
+        out.staging = cat(L::staging);
+        out.title_shadows = cat(L::title_shadow);
+        out.descriptors = cat(L::descriptor);
+        out.buffers = cat(L::buffer);
+        out.textures = cat(L::texture);
+        out.present = cat(L::present) + swapchain;
+        out.other = cat(L::other) + uint64_t(untagged);
+        out.driver_total = mb.device_allocated;
+        out.driver_allocations = objects > 0 ? uint64_t(objects) : 0;
+        const std::int64_t imp = s.imported_bytes.load(std::memory_order_relaxed);
+        out.imported = imp > 0 ? uint64_t(imp) : 0;
+        out.evictable = 0;
+        out.metal_allocated = mb.device_allocated;
+        out.metal_working_set = mb.recommended_working_set;
+        const long psos = live_pipeline_state_count.load(std::memory_order_relaxed);
+        out.pipelines = psos > 0 ? uint64_t(psos) : 0;
+    }
+
+    // Safe pressure-relief hook called by the governor on memory pressure (no aborting stamp-eviction paths):
+    // drops rebuildable host lookup caches (native_pipelines_, verified_programs_) and nudges malloc zones.
+    uint64_t release_memory_pressure(uint64_t) {
+        uint64_t freed = 0;
+        {
+            std::unique_lock lock(native_pipeline_mutex_, std::try_to_lock);
+            if (lock.owns_lock() && !native_pipelines_.empty()) {
+                freed += uint64_t(native_pipelines_.size()) * 128u;
+                native_pipelines_.clear();
+            }
+        }
+        {
+            std::unique_lock lock(verified_program_mutex_, std::try_to_lock);
+            if (lock.owns_lock() && !verified_programs_.empty()) {
+                freed += uint64_t(verified_programs_.size()) * 96u;
+                verified_programs_.clear();
+            }
+        }
+        const size_t relief = malloc_zone_pressure_relief(nullptr, 0);
+        freed += uint64_t(relief);
+        return freed;
     }
 
     bool ok() const { return state_.context != nullptr; }
@@ -15600,7 +15704,6 @@ public:
         if(!record)return E_INVALIDARG;
         auto* pipeline=new PipelineState(state_);
         pipeline->attach_device(identity());
-        pipeline->set_cache_key(stream.has_cs?pipeline_key(stream.compute):pipeline_key(stream.graphics));
         if(!rt::d3d12_xs::attach_pso_record(pipeline,std::move(record))){rt::com_thunk::host_release(pipeline);return E_OUTOFMEMORY;}
         pipeline->set_pending_stream(stream.has_cs);
         return hand_out(pipeline,iid,out);
@@ -15638,7 +15741,15 @@ public:
             if (!owner) { rt::com_thunk::host_release(raw); return E_NOINTERFACE; }
             compiled = std::shared_ptr<PipelineState>(owner, [](PipelineState* p) { rt::com_thunk::host_release(p); });
             std::lock_guard lock(native_pipeline_mutex_);
-            if (native_pipelines_.size() >= 16384) native_pipelines_.clear();
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            constexpr std::size_t kNativeCacheLimit = 4096;
+#else
+            constexpr std::size_t kNativeCacheLimit = 16384;
+#endif
+            if (native_pipelines_.size() >= kNativeCacheLimit) {
+                std::erase_if(native_pipelines_, [](const auto& e) { return e.second.expired(); });
+                if (native_pipelines_.size() >= kNativeCacheLimit) native_pipelines_.clear();
+            }
             auto& cached = native_pipelines_[key];
             if (auto concurrent = cached.lock()) compiled = std::move(concurrent);
             else cached = compiled;
@@ -23350,7 +23461,33 @@ std::filesystem::path configured_shader_directory(std::string* error, const std:
     return leonida::shader_paths::configured(error, config);
 }
 
+int gpu_memory_report(gta6rt_gpu_bytes* out) {
+    if (!out) return -1;
+    *out = {};
+    out->api = GTA6RT_GPU_MEMORY_API;
+    std::unique_lock lock(live_devices_mutex, std::try_to_lock);
+    if (lock.owns_lock() && !live_device_objects.empty())
+        live_device_objects.back()->fill_gpu_bytes(*out);
+    return 0;
+}
+
+uint64_t gpu_memory_release(uint64_t max_bytes) {
+    std::unique_lock lock(live_devices_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || live_device_objects.empty()) return 0;
+    uint64_t total = 0;
+    for (Device* d : live_device_objects) total += d->release_memory_pressure(max_bytes);
+    return total;
+}
+
 }  // namespace rt::d3d12
+
+extern "C" int gta6rt_d3d12_metal_gpu_memory_report(gta6rt_gpu_bytes* out) {
+    return rt::d3d12::gpu_memory_report(out);
+}
+
+extern "C" uint64_t gta6rt_d3d12_metal_gpu_memory_release(uint64_t max_bytes) {
+    return rt::d3d12::gpu_memory_release(max_bytes);
+}
 
 namespace leonida {
 int depth_uav_lookup(ResourceId depth, ResourceId planes[2], std::uint32_t kinds[2]) {

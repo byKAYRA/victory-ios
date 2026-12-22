@@ -88,7 +88,8 @@ void malloc_zone_trace(std::uint64_t wired_mb, std::uint64_t compressor_mb, std:
 void MetalDevice::start_machine_guard() {
     const char* v = std::getenv("GTA6RT_METAL_MACHINE_GUARD_MB");
     const std::uint64_t limit_mb = v && *v ? std::strtoull(v, nullptr, 10) : 15360;
-    if (!limit_mb || !pressure_queue_) return;
+    const bool malloc_trace = env_flag("GTA6RT_METAL_MALLOC_TRACE");
+    if ((!limit_mb && !malloc_trace) || !pressure_queue_) return;
     machine_guard_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, pressure_queue_);
     if (!machine_guard_) {
         log("machine guard unavailable");
@@ -98,7 +99,6 @@ void MetalDevice::start_machine_guard() {
                               20 * NSEC_PER_MSEC);
     const host_t host = mach_host_self();
     const std::uint64_t page = vm_kernel_page_size;
-    const bool malloc_trace = env_flag("GTA6RT_METAL_MALLOC_TRACE");
     __block unsigned ticks = 0;
     dispatch_source_set_event_handler(machine_guard_, ^{
       vm_statistics64_data_t vs{};
@@ -107,7 +107,7 @@ void MetalDevice::start_machine_guard() {
       const std::uint64_t wired = std::uint64_t(vs.wire_count) * page >> 20;
       const std::uint64_t compressor = std::uint64_t(vs.compressor_page_count) * page >> 20;
       if (malloc_trace && ++ticks % 4 == 0) malloc_zone_trace(wired, compressor, std::uint64_t(vs.compressions));
-      if (wired + compressor <= limit_mb) return;
+      if (!limit_mb || wired + compressor <= limit_mb) return;
       std::fprintf(stderr, "[metal] machine guard: wired %llu MiB + compressor %llu MiB = %llu MiB over "
                            "GTA6RT_METAL_MACHINE_GUARD_MB %llu: ending the run (exit 6)\n",
                    (unsigned long long)wired, (unsigned long long)compressor, (unsigned long long)(wired + compressor),

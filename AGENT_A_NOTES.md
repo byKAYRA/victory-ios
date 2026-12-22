@@ -232,3 +232,35 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
   - `engine/host/src/main.cpp`: `GTA6RT_METAL_FOOTPRINT_CAP_MB="0"` (kendi kendini öldürme kapatıldı; gerçek sınırı iOS Jetsam / GetMoreRam + governor yönetir). Kullanılmayan `ios_avail_mb`/`ios_cap_mb`/`ios_cap_buf` temizlendi.
   - `.github/workflows/build-ipa.yml`: varsayılan runner `macos-15-intel` yapıldı (GitHub `arm64` macOS kuyruk tıkanıklığını aşmak için; `51140121154` bu runner'da 6 saniyede başlayıp başarıyla bitti).
 - **Sonraki takip notu (gerçek Jetsam vurursa):** `LEONIDA_TITLE_MEMORY_MB=1280` olmasına rağmen `XMemAllocatePhysicalPages` hâlâ `220 + 297 + 185 + 3977 = 4679 MiB` commit ediyor (`+6s`'de `507 MiB` touched, `malloc 395/470`, `Metal 477`). Gerekirse `LEONIDA_XMEM_POOL_GIB` incelenecek.
+
+---
+
+### Ajan B Güncellemesi (`1045d34` Cihaz Testi Analizi & RAM / PSO / Governor Paketi)
+
+#### `1045d34` Cihaz Testi Özeti (iPhone 13, 4 GB RAM, 5925 shader paketi)
+- **Çökme / sinyal / JIT kopması / LAN-range hatası: `0`!**
+- **İlerleme rekoru:** `50,478` graphics PSO + `706` compute PSO oluşturuldu, `88` GPU submission geçti, `60/60` sparse stub sorunsuz açıldı, **`XUser AddAsync -> "Player"` tamamlandı**. Ekranda hâlâ siyah ekran vardı çünkü tam menü aşamasına geçerken gerçek iOS Jetsam vurdu.
+- **Kapanma sebebi (`+8.7s`):** Gerçek iOS Jetsam (`OS memory pressure event: critical` @ `+6.7s` ve `+8.7s`, `+7s`'de `footprint 2044 / 2210 MiB (%93)`, `available 8%`, `compressed 1235 MiB`, `free+speculative 30 MiB`):
+  - `title + host vm table, other`: `709 MiB` (`115 res + 594 comp`)
+  - `title pool`: `617 MiB` (`300 res + 317 comp`, `4679 MiB` committed)
+  - `malloc`: **`394 MiB in use / 456 MiB allocated`** (`+1s`: `58` → `+3s`: `301` → `+7s`: `394 MiB`)
+  - `GPU Metal allocated`: `485 MiB` (`graphics ledger 293 MiB`), ancak `ios_platform_stubs.mm` no-op olduğu için `layer` raporu `no device` basıyordu ve 4 governor reclaimer'ının tamamı `0 MiB` dönüyordu.
+
+#### Uygulanan RAM, PSO ve Governor Düzeltmeleri (Ajan B)
+1. **Slim `PipelineState` (`Cold` lazy struct) + ertelenmiş `cache_key_` (`engine/d3d12_metal/shims/d3d12_metal_device.cpp`):**
+   - Açılışta oluşturulan ~60K `PipelineState` nesnesinin yalnızca derlenen/reddedilen küçük bir kısmı tarafından kullanılan tüm ağır alanları (`build_mutex`, 7× `std::string`, `cache_key`, `libraries`, `object_library`, `object_ref`, `render/mesh/compute` desc & pipeline pointer'ları, `code_base/bytes`) lazy `std::unique_ptr<Cold>` içine taşındı; derlenmemiş ~60K PSO'da `cold_ == nullptr` kalıyor.
+   - `prepare_console_stream()` içindeki erken `set_cache_key(pipeline_key(...))` kaldırıldı (51K heap `std::string(64)` + 51K SHA-256 artık yalnızca `resolve_type()` veya `GetCachedBlob()` çağrılırsa tembel hesaplanıyor).
+   - `native_pipelines_` önbelleği iOS'ta `16384` yerine `4096` ile sınırlandı (dolunca önce süresi dolmuş `weak_ptr`'ler budanıyor).
+2. **`PsoStreamRecord` tek `PrivateData` girdisi + `shrink_to_fit` (`engine/portable/shims/d3d12_xs_pso_stream.cpp`):**
+   - Yedekli `kRecordPointerGuid` (her PSO'da ekstra 8 baytlık `std::vector<uint8_t>` heap tahsisi + `Object::data_` kapasitesinin 1→2 katlanması) kaldırıldı; `attach/share/find_pso_record` doğrudan `kRecordOwnerGuid` interface kaydını (`slot 3` / `slot 5` + `host_release`) kullanıyor.
+   - `PsoStreamRecord::capture()` sonrası `blobs` / `shaders` / `roots` vektörlerine `shrink_to_fit()` eklendi.
+3. **Gerçek Metal GPU bellek raporu ve güvenli governor tahliyesi (`engine/d3d12_metal/shims/d3d12_metal_device.cpp` + `engine/ios_jit/ios_platform_stubs.mm`):**
+   - `gta6rt_d3d12_metal_gpu_memory_report` (`leonida::metal_ledger::state()` + `memory_budget()` + `live_pipeline_state_count` üzerinden 9 kategoriyi kilit beklemeksizin dolduruyor) ve güvenli `gta6rt_d3d12_metal_gpu_memory_release` (`native_pipelines_` + `verified_programs_` temizliği + `malloc_zone_pressure_relief`; `abort()` eden `service_title_evictions()` çağrılmıyor) export edildi ve `ios_platform_stubs.mm` üzerinden `weak_import` ile bağlandı.
+4. **iOS bellek bütçesi ve 5s/1Hz teşhis (`engine/host/src/main.cpp` + `engine/metal/src/mtl_memory.mm`):**
+   - `LEONIDA_TITLE_MEMORY_MB`: `1280` → `1024`
+   - `LEONIDA_ARENA_MB`: `128` → `96` (`-32 MiB` wired Metal)
+   - `GTA6RT_METAL_TITLE_BACK_MB`: `256` → `128`
+   - `LEONIDA_XMEM_CONTIG_SLACK_MB="16"` (varsayılan `256 MiB` yerine serbest XMem slotları 16 MiB üstünde decommit edilsin)
+   - `GTA6RT_METAL_MEMORY_REPORT_S="5"` ve `GTA6RT_METAL_MALLOC_TRACE="1"` açıldı; `mtl_memory.mm` içinde `GTA6RT_METAL_MACHINE_GUARD_MB=0` iken de malloc zone izlemesinin (`1 Hz`) çalışması sağlandı (exit 6 limiti hâlâ kapalı).
+- **Sonraki testte bakılacaklar:** Yeni IPA ile `footprint` ve `malloc` düşüşünü, governor `layer:` 9-kategori GPU dağılımını, `[rt] gpu-memory t=5s` satırını ve `[metal] malloc trace` zone kırılımını ölçüp menü karesini/kalan en büyük RAM kalemini doğrulayacağız.
+

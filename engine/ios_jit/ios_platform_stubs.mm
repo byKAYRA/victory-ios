@@ -73,11 +73,16 @@ int gta6rt_mac_window_pump_events(double) {
 
 void gta6rt_mac_window_set_main_wait_ms(uint32_t) {}
 
-int gta6rt_gpu_memory_report(void*) {
+__attribute__((weak_import)) int gta6rt_d3d12_metal_gpu_memory_report(void* out);
+__attribute__((weak_import)) uint64_t gta6rt_d3d12_metal_gpu_memory_release(uint64_t max_bytes);
+
+int gta6rt_gpu_memory_report(void* out) {
+    if (gta6rt_d3d12_metal_gpu_memory_report) return gta6rt_d3d12_metal_gpu_memory_report(out);
     return 0;
 }
 
-uint64_t gta6rt_gpu_memory_release(uint64_t) {
+uint64_t gta6rt_gpu_memory_release(uint64_t max_bytes) {
+    if (gta6rt_d3d12_metal_gpu_memory_release) return gta6rt_d3d12_metal_gpu_memory_release(max_bytes);
     return 0;
 }
 
