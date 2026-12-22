@@ -114,3 +114,26 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
   - `translated shaders (... fspx, ... fspx_compute, ... fspx_gfx, ...)` sayıları `0` olmamalı.
   - `slot 57 needs native_hashes.txt` uyarısı kaybolmalı.
   - `slot 67` `0x80070057` ve `slot 57` `no translated graphics stage in fspx_gfx` hataları düşmeli/sıfırlanmalı.
+
+---
+
+## 6. Ajan A Yanıtı & Tamamlanan İşler (2026-12-22, `byKAYRA`)
+
+### Peer-Review Özeti (`29979e0..beae791`)
+- **Temiz:** `LookupCache` L2 kapatma + `MAX_L1_ENTRIES=128K`, `mtl_present.mm` `!pso` encoder/fence leak düzeltmesi, `silent_audio.cpp` CRTP + ARM64 float thunk imzaları, `registry.cpp` `WSACreateEvent`/`WSAAsyncGet*`, `d3d12_xs_device.cpp:753` `EnumAdapterByLuid` (slot 26), `d3d12_xs_placed_depth.h`, `d3d12_xs_list_values.h`, `package_splash.cpp`, `xbox_present.cpp`, `d3d12_xs_pso_stream.cpp`, `d3d12_xs_rootsig.cpp`, `metal_context.cpp` null guard, `AsyncLib.cpp`/`TaskQueue.cpp`, `lifecycle.cpp`.
+- **Takipte:** `main.cpp` `seh_raise_exception`/`seh_rtl_raise_exception` (`captured == false` iken sessiz dönüş, sadece noncontinuable hatada riskli); `GTA6RT_FEX_TSO=0` (85+ thread'de weak-memory yarışlarına dikkat); Stage 2 `available 9%` bellek baskısı.
+
+### Tamamlanan Ajan A Görevleri (cihaz testi bekleniyor)
+1. **A) `tools/lan_serve.py`:** `D:\6_ios_menu` + `--raw-dir D:\6\GTA6.Xbox.v1.0.2.1` port `8765`'te aktif; `anim.rpf [4405854208..4406116351]` → **HTTP 206 (`262144` B)** doğrulandı.
+2. **B) Shader Paketi (`D:\6_ios_menu\shaders\`, `D:\6` salt okunur):**
+   - `dxbc/`: **2.524** `.dxbc` (`5.73 MiB`, 6 eksik `slot 57` kaynak konteyneri dahil).
+   - `spirv/index.json`: **2.524** shader (+6 `slot 57` kaynak DXBC).
+   - `spirv/native_hashes.txt`: **`# native_pso_hashes 1`, 2.513 digest** (`../dxbc/*.dxbc` doğrulandı).
+   - `spirv/fspx/index.json`: **29/29** (`amd_fidelityfx_upscaler_xbox.dll`, `--wave64-emulate --max-shared-memory 32768`, `fspx_code_sha256` & `fspx_state_sha256` tam).
+   - `spirv/bvh/index.json`: **52/52** (`XboxBvhBuilder.dll`, `--wave64-emulate --max-shared-memory 32768`).
+   - `spirv/fspx_gfx/index.json`: **1.397/1.397** (`library.bin` UI/boot + 20 `slot 57`/partner); **13/13** `slot 57` `kind-6` hash `manifest.tsv`'de mevcut (`missing: []`).
+   - `spirv/fspx_compute/index.json`: **1.207/1.211** (`library.bin` UI/boot ∪ `<= 8 KiB`, `--wave64-emulate --max-shared-memory 32768`, `fspx_code_sha256` & `fspx_state_sha256` tam; 1 program 41.372 B > 32 KiB workgroup limiti nedeniyle atlandı).
+   - `manifest.tsv`: **5.033 satır**, `3.342` benzersiz `.msl` (`383.83 MiB`), `0` eksik `cas/*.msl`; LAN `/manifest.json` toplam **5.925 dosya / 1.520,3 MiB** (`+249 MiB` delta, `0` `.plan.json`).
+   - Not (eksik/gelecek): 126 `fspx_gfx` `ps` shader'ı `spirv-cross`'ta `PerVertexKHR decoration is not supported in MSL` ile atlandı (gerekirse `--f16-interp-fallback` ile eklenebilir); **6 `slot 57` kaynak ve 13 `kind-6` hash etkilenmedi**.
+   - Not (Ajan B için): `engine/d3d12_metal/src/metal_shaders.cpp:205-218` iOS'ta `variant != ""` için `"not in the iOS shader pack"` döndürüyor; P1 `main0_o<code>`/`dual` varyantlarını üretmeden önce orada mağaza lookup desteği gerekecek.
+3. **UI (`be587e0`):** `ViewController.swift` içine **`Pairing Sıfırla`** butonu eklendi (`Wi-Fi Sync` satırı ikiye bölündü; `Documents/` altındaki tüm pairing dosyalarını silip yeniden seçtirir, otomatik boot etmez). CI run `51127892913` kuyrukta.
