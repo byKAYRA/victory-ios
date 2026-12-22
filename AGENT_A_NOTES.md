@@ -219,3 +219,16 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
 >   - `pcache.cpp:773` gerçek bayt hesabı olmadığı için sahte değer dönülmedi (`return 0;` kaldı); `ios_platform_stubs.mm` `gta6rt_gpu_memory_{report,release}` ve arm64 `title_hooks` ayrı aşamaya bırakıldı.
 >   - `engine/media/` arm64 bağlantısı, `crypt32.dll`, `MONITORX/MWAITX` sleep provider ve `GTA6RT_FEX_TSO=1` alternatifi menü sonrasına bırakıldı.
 >   - `slot 57` 8 eksik `kind-6` hash + 126 `PerVertexKHR` `ps` gerekirse yeni cihaz testi sonrası Ajan A tarafından genişletilecek.
+
+### Cihazda Doğrulanan Sonuç (`51140121154` / `82015e4`, pid `1195`) & `FOOTPRINT_CAP_MB=0` Düzeltmesi
+- **Doğrulanan tüm düzeltmeler (iPhone 13, A15, iOS 27.2.1):**
+  - **JIT low-VA (`ef128af`):** `carved low-VA slot 0x14c000000 size=0x4000000 (remaining=0xc000000)` → `rx=0x11ca58000 rw=0x120a58000`, `Blessed 4096 JIT page(s) at 0x11ca58000`, `prepared = OK`. **Sıfır `kcode=0x32` / detach.**
+  - **2D Blit `rect wrapper` (`ef128af`):** İlk gerçek GPU çizimi geçti! `VS_Blit_6e5520d1_Wrapped,PS_BlitColour_6e5520d1_Wrapped` archive'dan vuruldu (`2 hits, 0 misses`, `1569 ms` wait), **`draws 1 (0 skipped)`**, `rect-list pipeline variants 1`, `presents 3 (3 of two planes)`.
+  - **Lazy MSL load (`ddf0d0c`):** `shader library from MSL source ...: ok (deferred compile, lazy load)` (`shader store hits 4, libraries loaded 2 (0.00 s)`).
+  - **SEH (`ddf0d0c`):** `seh exports bound through the shim table: 13`; unimplemented stub sayısı `12`'ye düştü (`RtlUnwind` / `RtlUnwindEx` kalktı).
+  - **Bariyer / Present sırası / Title back cap (`ddf0d0c`):** `slot 131/132` yönlendirildi, `GTA6RT_METAL_PRESENT_ORDER=1` ve `GTA6RT_METAL_TITLE_BACK_MB=256` aktif.
+- **Tek kapanma sebebi (`t=19s`):** Uygulama çökmedi ve iOS Jetsam tarafından öldürülmedi; kendi yapay sınırımız `GTA6RT_METAL_FOOTPRINT_CAP_MB` (`2026 MiB` = `2282 - 256`) footprint `2181 MiB` olunca **`exit 4`** ile kapattı.
+- **Yapılan düzeltme:**
+  - `engine/host/src/main.cpp`: `GTA6RT_METAL_FOOTPRINT_CAP_MB="0"` (kendi kendini öldürme kapatıldı; gerçek sınırı iOS Jetsam / GetMoreRam + governor yönetir). Kullanılmayan `ios_avail_mb`/`ios_cap_mb`/`ios_cap_buf` temizlendi.
+  - `.github/workflows/build-ipa.yml`: varsayılan runner `macos-15-intel` yapıldı (GitHub `arm64` macOS kuyruk tıkanıklığını aşmak için; `51140121154` bu runner'da 6 saniyede başlayıp başarıyla bitti).
+- **Sonraki takip notu (gerçek Jetsam vurursa):** `LEONIDA_TITLE_MEMORY_MB=1280` olmasına rağmen `XMemAllocatePhysicalPages` hâlâ `220 + 297 + 185 + 3977 = 4679 MiB` commit ediyor (`+6s`'de `507 MiB` touched, `malloc 395/470`, `Metal 477`). Gerekirse `LEONIDA_XMEM_POOL_GIB` incelenecek.

@@ -8,7 +8,7 @@ on:
       runner:
         description: "GitHub macOS runner label"
         required: false
-        default: "macos-latest"
+        default: "macos-15-intel"
         type: choice
         options:
           - macos-latest
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   build-ipa:
-    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
 

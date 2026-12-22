@@ -1543,10 +1543,6 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     gta6rt_metal_ios_set_layer(metal_layer);
     gta6rt_ios_set_window_layer(metal_layer);
     std::string archive_dir = std::string(run_dir) + "/pipeline-archive";
-    const uint64_t ios_avail_mb = os_proc_available_memory() >> 20;
-    const uint64_t ios_cap_mb = ios_avail_mb > 512 ? std::max<uint64_t>(1024, ios_avail_mb - 256) : 1024;
-    char ios_cap_buf[32];
-    std::snprintf(ios_cap_buf, sizeof(ios_cap_buf), "%llu", static_cast<unsigned long long>(ios_cap_mb));
     ios_set_env("LEONIDA_CONSOLE_PROFILE", "series-s");
     ios_set_env("LEONIDA_TITLE_MEMORY_MB", "1280");
     ios_set_env("LEONIDA_ARENA_MB", "128");
@@ -1555,7 +1551,8 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_XMEM_STATS", "console");
     ios_set_env("GTA6RT_METAL_ARCHIVE_DIR", archive_dir.c_str());
     ios_set_env("GTA6RT_METAL_DEFAULTS", "off");
-    ios_set_env("GTA6RT_METAL_FOOTPRINT_CAP_MB", ios_cap_buf);
+    // Disable self-termination cap (exit 4); rely on iOS Jetsam / GetMoreRam and governor limits.
+    ios_set_env("GTA6RT_METAL_FOOTPRINT_CAP_MB", "0");
     ios_set_env("GTA6RT_METAL_TABLE_GENERATIONS", "2");
     ios_set_env("GTA6RT_METAL_TABLE_CLUSTER_CAP_MB", "16");
     ios_set_env("GTA6RT_METAL_COMPILE_THREADS", "1");
