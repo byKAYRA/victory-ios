@@ -712,13 +712,29 @@ void seh_raise_exception(gta6rt_guest_frame* f, void*) {
         if (f->rsp) std::memcpy(&ctx.rip, reinterpret_cast<const void*>(f->rsp), 8);
     }
     rec.address = ctx.rip;
-    if (gta6rt_seh_dispatch(&rec, &ctx) == GTA6RT_OK && captured) {
+    if (gta6rt_seh_dispatch(&rec, &ctx) == GTA6RT_OK) {
+        if (rec.flags & 1u) {
+            std::fprintf(stderr, "[seh] FATAL: noncontinuable RaiseException(0x%08x) at 0x%llx was continued\n",
+                         rec.code, static_cast<unsigned long long>(rec.address));
+            std::abort();
+        }
+        if (!captured) {
+            std::fprintf(stderr, "[seh] FATAL: RaiseException(0x%08x) at 0x%llx continued without captured context\n",
+                         rec.code, static_cast<unsigned long long>(rec.address));
+            std::abort();
+        }
         gta6rt_isa_resume_guest_context(&ctx);
     }
+    std::fprintf(stderr, "[seh] FATAL: RaiseException(0x%08x) at 0x%llx returned without resuming\n",
+                 rec.code, static_cast<unsigned long long>(rec.address));
+    std::abort();
 }
 
 void seh_rtl_raise_exception(gta6rt_guest_frame* f, void*) {
-    if (!f->rcx) return;
+    if (!f->rcx) {
+        std::fprintf(stderr, "[seh] FATAL: RtlRaiseException(NULL)\n");
+        std::abort();
+    }
     gta6rt_x64_exception_record rec{};
     std::memcpy(&rec, reinterpret_cast<const void*>(f->rcx), sizeof(rec));
     if (seh_is_informational_code(rec.code)) return;
@@ -730,9 +746,56 @@ void seh_rtl_raise_exception(gta6rt_guest_frame* f, void*) {
         if (f->rsp) std::memcpy(&ctx.rip, reinterpret_cast<const void*>(f->rsp), 8);
     }
     if (!rec.address) rec.address = ctx.rip;
-    if (gta6rt_seh_dispatch(&rec, &ctx) == GTA6RT_OK && captured) {
+    if (gta6rt_seh_dispatch(&rec, &ctx) == GTA6RT_OK) {
+        if (rec.flags & 1u) {
+            std::fprintf(stderr, "[seh] FATAL: noncontinuable RtlRaiseException(0x%08x) at 0x%llx was continued\n",
+                         rec.code, static_cast<unsigned long long>(rec.address));
+            std::abort();
+        }
+        if (!captured) {
+            std::fprintf(stderr, "[seh] FATAL: RtlRaiseException(0x%08x) at 0x%llx continued without captured context\n",
+                         rec.code, static_cast<unsigned long long>(rec.address));
+            std::abort();
+        }
         gta6rt_isa_resume_guest_context(&ctx);
     }
+    std::fprintf(stderr, "[seh] FATAL: RtlRaiseException(0x%08x) at 0x%llx returned without resuming\n",
+                 rec.code, static_cast<unsigned long long>(rec.address));
+    std::abort();
+}
+
+void seh_rtl_unwind_ex(gta6rt_guest_frame* f, void*) {
+    const uint64_t target_frame = f->rcx;
+    const uint64_t target_ip = f->rdx;
+    auto* rec = reinterpret_cast<gta6rt_x64_exception_record*>(f->r8);
+    const uint64_t retval = f->r9;
+    gta6rt_x64_context* user_ctx = nullptr;
+    if (f->rsp) {
+        uint64_t stack_ctx = 0;
+        std::memcpy(&stack_ctx, reinterpret_cast<const void*>(f->rsp + 0x28), sizeof(stack_ctx));
+        user_ctx = reinterpret_cast<gta6rt_x64_context*>(stack_ctx);
+    }
+    alignas(16) gta6rt_x64_context local_ctx{};
+    if (gta6rt_isa_capture_guest_context(&local_ctx) != GTA6RT_OK) {
+        std::fprintf(stderr, "[seh] FATAL: RtlUnwindEx failed to capture guest context\n");
+        std::abort();
+    }
+    gta6rt_x64_context* ctx = user_ctx ? user_ctx : &local_ctx;
+    if (user_ctx) std::memcpy(user_ctx, &local_ctx, sizeof(local_ctx));
+    gta6rt_seh_unwind(target_frame, target_ip, rec, retval, ctx);
+}
+
+void seh_rtl_unwind(gta6rt_guest_frame* f, void*) {
+    const uint64_t target_frame = f->rcx;
+    const uint64_t target_ip = f->rdx;
+    auto* rec = reinterpret_cast<gta6rt_x64_exception_record*>(f->r8);
+    const uint64_t retval = f->r9;
+    alignas(16) gta6rt_x64_context local_ctx{};
+    if (gta6rt_isa_capture_guest_context(&local_ctx) != GTA6RT_OK) {
+        std::fprintf(stderr, "[seh] FATAL: RtlUnwind failed to capture guest context\n");
+        std::abort();
+    }
+    gta6rt_seh_unwind(target_frame, target_ip, rec, retval, &local_ctx);
 }
 
 void seh_capture_stack_back_trace(gta6rt_guest_frame* f, void*) {
@@ -750,9 +813,13 @@ void seh_capture_stack_back_trace(gta6rt_guest_frame* f, void*) {
         f->rax = 0;
         return;
     }
-    const uint32_t want = skip + capture;
+    if (skip >= 128) {
+        f->rax = 0;
+        return;
+    }
+    const uint32_t room = 128 - skip;
+    const uint32_t cap = skip + (capture < room ? capture : room);
     uint64_t pcs[128];
-    const uint32_t cap = want < 128 ? want : 128;
     const uint32_t got = gta6rt_seh_backtrace(&ctx, pcs, cap);
     if (got <= skip) {
         f->rax = 0;
@@ -782,6 +849,8 @@ unsigned register_seh_frame_exports() {
                 {"RemoveVectoredExceptionHandler", &seh_remove_veh},
                 {"RaiseException", &seh_raise_exception},
                 {"RtlRaiseException", &seh_rtl_raise_exception},
+                {"RtlUnwind", &seh_rtl_unwind},
+                {"RtlUnwindEx", &seh_rtl_unwind_ex},
                 {"RtlCaptureStackBackTrace", &seh_capture_stack_back_trace}};
     unsigned n = 0;
     for (const auto& r : rows) {
@@ -1494,6 +1563,14 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_METAL_COMPILE_LARGE", "1");
     ios_set_env("GTA6RT_METAL_ARCHIVE_CLOSE_S", "15");
     ios_set_env("GTA6RT_METAL_MACHINE_GUARD_MB", "0");
+    // Bound deferred title-texture backing on 4 GiB iOS (default 0 is unlimited).
+    ios_set_env("GTA6RT_METAL_TITLE_BACK_MB", "256");
+    // iOS shader pack has no separate "dual" variant rows; avoid unconditional PSO refusal.
+    ios_set_env("GTA6RT_METAL_DUAL_SOURCE", "0");
+    // Keep presents ordered with held queue work and forward console barrier slots 131/132.
+    ios_set_env("GTA6RT_METAL_PRESENT_ORDER", "1");
+    ios_set_env("GTA6RT_XS_SLOT_131", "1");
+    ios_set_env("GTA6RT_XS_SLOT_132", "1");
     // Keep TSO off on iOS: unaligned EXC_ARM_DA_ALIGN faults cannot be delivered through
     // debugserver while MadeiraJITHelper is attached, causing it to detach after 8 retries
     // and blocking subsequent JIT CodeBuffer allocations.

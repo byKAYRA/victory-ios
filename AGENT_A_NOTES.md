@@ -207,9 +207,15 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
 - **32-bit konsol descriptor heap (`0x7ab6400000`)**, `dbghelp.dll`/`rpcrt4.dll` not found, `err=183` (`ERROR_ALREADY_EXISTS`), `xgameruntime.dll` attrib missing, `animimgfilters.zmt`, sessiz ses (`0x80040154`), splash pencere yok: zararsız.
 
 ### Ajan B İçin Önerilen Sıralı İş Listesi (sonraki IPA)
-1. `d3d12_metal_device.cpp` / `metal_shaders.cpp`: iOS'ta `GTA6RT_METAL_DUAL_SOURCE=0` varsayılanı (veya `dual` katalog lookup'ı).
-2. `main.cpp:1474-1501`: `GTA6RT_METAL_TITLE_BACK_MB=128` (veya `256`); ayrıca `mtl_pipeline.mm:405` `MetalLibrary::mtl()` içinde `read_source()` kullanıp `metal_shaders.cpp:100-125,150`'de deferred `.msl` metnini açılışta `malloc`'a yüklememeyi değerlendir.
-3. `main.cpp:771-795` + `seh/src/api.cpp:140-154`: `RtlUnwind`/`RtlUnwindEx` arm64 bağlantısı (`arch_other.cpp:64-78`) ve `seh_raise_exception`/`seh_rtl_raise_exception` noncontinuable/capture/null sertleştirmesi.
-4. `mtl_queue.mm:3653,3879`: `resolve_va()` başarısız olunca `continue` yerine draw skip; `needs_prepass()`'i `vertex_expand` ile sınırla.
-5. `ios_platform_stubs.mm:76-82` + `pcache.cpp:773`: gerçek Metal bellek raporu/evict ve `pcache` dönüş değeri (`layer-evict`/`compile-shrink` `0 MiB` olmaktan çıksın); gerekirse arm64 `title_hooks`.
-6. `ef128af` testinde çizim/UI hâlâ eksik veya yırtılmışsa: `GTA6RT_METAL_PRESENT_ORDER=1`, `GTA6RT_XS_SLOT_131=1`, `GTA6RT_XS_SLOT_132=1` ve `slot 57` 8 eksik `kind-6` hash + 126 `PerVertexKHR` `ps` için Ajan A'dan paket genişletmesi iste.
+> **Güncelleme (Ajan A — tüm güvenli kod düzeltmeleri tek push'ta uygulandı):**
+> - **Uygulandı:**
+>   1. `d3d12_metal_device.cpp` (`dual_variant_enabled()` iOS varsayılan `false`, `refused_at()` dosya adı `d3d12_metal_device.cpp`) + `main.cpp` (`GTA6RT_METAL_DUAL_SOURCE=0`).
+>   2. `main.cpp`: `GTA6RT_METAL_TITLE_BACK_MB=256`, `GTA6RT_METAL_PRESENT_ORDER=1`, `GTA6RT_XS_SLOT_131=1`, `GTA6RT_XS_SLOT_132=1`.
+>   3. `metal_shaders.cpp` + `mtl_pipeline.mm`: deferred `.msl` shader'lar artık açılışta `malloc`'a yüklenmiyor (`create_library_msl({}, o, &why)` + `has_msl` → `"main0"` + `MetalLibrary::mtl()` diskten `read_file_text()` ile derleyip bırakıyor; `bytes_` `stat()` ile korunuyor).
+>   4. `seh/src/api.cpp` (`gta6rt_seh_unwind` arm64 açıldı) + `main.cpp` (`RtlUnwind`, `RtlUnwindEx` frame handler'ları eklendi; `RaiseException`/`RtlRaiseException` noncontinuable/capture/NULL sertleştirildi; `RtlCaptureStackBackTrace` overflow koruması eklendi).
+>   5. `mtl_queue.mm`: `needs_prepass()` `rect_list` için `pipeline->rect_mode() == RectMode::vertex_expand` şartına bağlandı; `indirect_rect()` ve `draw_rect()` içinde `resolve_va()` başarısız olursa `continue` yerine çizim güvenle atlanıyor.
+> - **Bilerek ertelenen / dikkat edilenler:**
+>   - `service_title_evictions()` (`d3d12_metal_device.cpp:15010`) `GTA6RT_METAL_DESC_STAMP=1` yoksa `abort()` ediyor; açılmadı.
+>   - `pcache.cpp:773` gerçek bayt hesabı olmadığı için sahte değer dönülmedi (`return 0;` kaldı); `ios_platform_stubs.mm` `gta6rt_gpu_memory_{report,release}` ve arm64 `title_hooks` ayrı aşamaya bırakıldı.
+>   - `engine/media/` arm64 bağlantısı, `crypt32.dll`, `MONITORX/MWAITX` sleep provider ve `GTA6RT_FEX_TSO=1` alternatifi menü sonrasına bırakıldı.
+>   - `slot 57` 8 eksik `kind-6` hash + 126 `PerVertexKHR` `ps` gerekirse yeni cihaz testi sonrası Ajan A tarafından genişletilecek.

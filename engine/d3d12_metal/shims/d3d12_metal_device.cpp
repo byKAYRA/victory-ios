@@ -10625,7 +10625,7 @@ HRESULT stream_unsupported(const char* reason, int type = 0) {
 // port/: a D3D12 validation that refuses a description with E_INVALIDARG and logs nothing gives its source line as
 // the refusal reason (vk_run_counters.h), so every failed PSO call has one.
 HRESULT refused_at(HRESULT hr, int line) {
-    leonida::run_counters::refused("E_INVALIDARG from the description check at d3d12_vulkan_device.cpp:" +
+    leonida::run_counters::refused("E_INVALIDARG from the description check at d3d12_metal_device.cpp:" +
                                    std::to_string(line));
     return hr;
 }
@@ -11691,7 +11691,11 @@ public:
     static bool dual_variant_enabled() {
         static const bool on = [] {
             const char* v = std::getenv("GTA6RT_METAL_DUAL_SOURCE");
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            return v && std::strcmp(v, "1") == 0;
+#else
             return !v || std::strcmp(v, "0") != 0;
+#endif
         }();
         return on;
     }

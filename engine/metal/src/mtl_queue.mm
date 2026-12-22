@@ -3482,7 +3482,8 @@ bool Encoder::needs_prepass(const Cmd& c) const {
     if (auto* i = std::get_if<CmdIndirect>(&c))
         return i->desc.kind != IndirectKind::dispatch &&
                (i->desc.count_buffer || i->desc.kind == IndirectKind::dispatch_mesh ||
-                (i->state && i->state->topology == topology::rect_list));
+                (i->state && i->state->topology == topology::rect_list && i->state->pipeline &&
+                 i->state->pipeline->rect_mode() == RectMode::vertex_expand));
     return false;
 }
 
@@ -3650,7 +3651,10 @@ void Encoder::indirect_rect(const CmdIndirect& c, MetalRenderPipeline* p) {
         const VertexBufferView& v = s.vertex_buffers[slot];
         gpu::Buffer* b = nullptr;
         std::uint64_t off = 0;
-        if (!d_->resolve_va(v.va, &b, &off)) continue;
+        if (!d_->resolve_va(v.va, &b, &off)) {
+            status_ = Status::invalid_argument;
+            return;
+        }
         [render_ setVertexBuffer:static_cast<MetalBuffer*>(b)->mtl() offset:off atIndex:w.vertex_buffer_index[slot]];
     }
     id<MTLBuffer> ib = p->rect_params_dummy();
@@ -3876,7 +3880,7 @@ void Encoder::draw_rect(const CmdDraw& d, const DrawState& s, MetalRenderPipelin
             const VertexBufferView& v = s.vertex_buffers[slot];
             gpu::Buffer* b = nullptr;
             std::uint64_t off = 0;
-            if (!d_->resolve_va(v.va, &b, &off)) continue;
+            if (!d_->resolve_va(v.va, &b, &off)) return;
             params.strides[slot] = v.stride;
             [render_ setVertexBuffer:static_cast<MetalBuffer*>(b)->mtl() offset:off atIndex:w.vertex_buffer_index[slot]];
         }

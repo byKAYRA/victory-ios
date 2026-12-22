@@ -364,26 +364,7 @@ bool parse_limit(const std::string& text, PipelineLimit& out) {
 
 // ---- libraries ----
 
-MetalLibrary::MetalLibrary(MetalDevice* device, id<MTLLibrary> library, std::string source, double seconds,
-                           MslOptions options)
-    : device_(device), library_(library), source_(std::move(source)),
-      source_path_(options.source_path), seconds_(seconds), options_(options) {
-    options_.label = nullptr;
-    options_.source_path = {};
-    if (library_ && !source_path_.empty()) {
-        if (!bytes_) bytes_ = source_.size();
-        source_.clear();
-        source_.shrink_to_fit();
-    }
-}
-
-std::string MetalLibrary::read_source() const {
-    std::string path;
-    {
-        std::lock_guard lock(mutex_);
-        if (!source_.empty()) return source_;
-        path = source_path_;
-    }
+static std::string read_file_text(const std::string& path) {
     if (path.empty()) return {};
     std::ifstream in(path, std::ios::binary);
     if (!in) return {};
@@ -397,15 +378,54 @@ std::string MetalLibrary::read_source() const {
     return out;
 }
 
+MetalLibrary::MetalLibrary(MetalDevice* device, id<MTLLibrary> library, std::string source, double seconds,
+                           MslOptions options)
+    : device_(device), library_(library), source_(std::move(source)),
+      source_path_(options.source_path), seconds_(seconds), options_(options) {
+    options_.label = nullptr;
+    options_.source_path = {};
+    if (!bytes_ && !source_.empty()) {
+        bytes_ = source_.size();
+    } else if (!bytes_ && !source_path_.empty()) {
+        struct stat st{};
+        if (::stat(source_path_.c_str(), &st) == 0 && st.st_size > 0)
+            bytes_ = static_cast<std::size_t>(st.st_size);
+    }
+    if (library_ && !source_path_.empty()) {
+        source_.clear();
+        source_.shrink_to_fit();
+    }
+}
+
+std::string MetalLibrary::read_source() const {
+    std::string path;
+    {
+        std::lock_guard lock(mutex_);
+        if (!source_.empty()) return source_;
+        path = source_path_;
+    }
+    return read_file_text(path);
+}
+
 id<MTLLibrary> MetalLibrary::mtl(std::string* error) {
     std::lock_guard lock(mutex_);
     if (!library_ && error_.empty()) {
         double secs = 0;
-        if (!bytes_) bytes_ = source_.size();
-        library_ = device_->compile_msl(source_, options_.language_major, options_.language_minor, options_.fast_math,
-                                        &error_, &secs);
-        seconds_ = secs;
-        if (!library_ && error_.empty()) error_ = "MSL compile failed";
+        std::string disk_source;
+        const std::string* src = &source_;
+        if (src->empty()) {
+            disk_source = read_file_text(source_path_);
+            src = &disk_source;
+        }
+        if (!bytes_) bytes_ = src->size();
+        if (src->empty()) {
+            error_ = source_path_.empty() ? "MSL source is empty" : ("MSL file unreadable or empty: " + source_path_);
+        } else {
+            library_ = device_->compile_msl(*src, options_.language_major, options_.language_minor, options_.fast_math,
+                                            &error_, &secs);
+            seconds_ = secs;
+            if (!library_ && error_.empty()) error_ = "MSL compile failed";
+        }
         if (!source_path_.empty()) {
             source_.clear();
             source_.shrink_to_fit();

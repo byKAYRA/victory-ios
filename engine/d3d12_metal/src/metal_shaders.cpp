@@ -98,18 +98,6 @@ MetalShaders::Library MetalShaders::load_locked(const std::string& path, std::st
         path.size() > 9 && path.compare(path.size() - 9, 9, ".metallib") == 0 ? path.substr(0, path.size() - 9) + ".msl" : "";
     const bool has_msl = !msl_path.empty() && exists(msl_path);
     if (has_msl) {
-        std::ifstream msl_in(msl_path, std::ios::binary);
-        std::string source;
-        if (msl_in) {
-            msl_in.seekg(0, std::ios::end);
-            const std::streamoff size = msl_in.tellg();
-            if (size > 0) {
-                source.resize(static_cast<std::size_t>(size));
-                msl_in.seekg(0, std::ios::beg);
-                msl_in.read(source.data(), size);
-                source.resize(static_cast<std::size_t>(msl_in.gcount()));
-            }
-        }
         gpu::MslOptions o;
         o.language_major = 3;
         o.language_minor = 1;
@@ -117,11 +105,13 @@ MetalShaders::Library MetalShaders::load_locked(const std::string& path, std::st
         o.label = "store row with MSL source";
         o.deferred = true;
         o.source_path = msl_path;
-        lib = device_.create_library_msl(source, o, &why);
+        // Avoid holding hundreds of MiB of unread MSL text in malloc for deferred iOS shaders;
+        // MetalLibrary::mtl() and read_source() load from source_path on demand.
+        lib = device_.create_library_msl({}, o, &why);
         static std::atomic<unsigned> told{0};
         if (told.fetch_add(1) < 4 || !lib)
             std::fprintf(stderr, "[rt] d3d12-metal: shader library from MSL source %s: %s\n", msl_path.c_str(),
-                         lib ? "ok (deferred compile)" : why.c_str());
+                         lib ? "ok (deferred compile, lazy load)" : why.c_str());
     }
     if (!lib) {
         std::ifstream in(path, std::ios::binary);
@@ -147,7 +137,7 @@ MetalShaders::Library MetalShaders::load_locked(const std::string& path, std::st
         }
     }
     Library out;
-    if (!lib->source().empty()) {
+    if (!lib->source().empty() || has_msl) {
         out.entry = "main0";
     } else {
         const auto names = lib->function_names();

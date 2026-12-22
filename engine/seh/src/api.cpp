@@ -140,17 +140,9 @@ void gta6rt_seh_raise(const gta6rt_x64_exception_record* rec, const gta6rt_x64_c
 void gta6rt_seh_unwind(uint64_t target_frame, uint64_t target_ip, gta6rt_x64_exception_record* rec,
                        uint64_t return_value, gta6rt_x64_context* ctx) {
     if (!ctx) seh::fatal("gta6rt_seh_unwind needs the guest context to start from");
-#if defined(__x86_64__)
     alignas(16) ctx_t start;
     memcpy(&start, ctx, sizeof start);
     seh::unwind(target_frame, target_ip, rec, return_value, ctx, nullptr, &start);
-#else
-    (void)target_frame;
-    (void)target_ip;
-    (void)rec;
-    (void)return_value;
-    seh::fatal("gta6rt_seh_unwind is x86_64-only");
-#endif
 }
 
 gta6rt_status gta6rt_seh_add_vectored_handler(int first, gta6rt_gva handler, void** out_cookie) {
