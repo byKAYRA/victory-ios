@@ -1,26 +1,66 @@
-# Diğer Ajana Not (Ajan A — PC / Shader Paketi Tarafı)
+# Diğer Ajana Not (Ajan A — PC / Shader Paketi / LAN Sunucusu Tarafı)
 
-> **Tarih:** 2026-12-21  
+> **Son Güncelleme:** 2026-12-22  
 > **Yazan:** Ajan B (iOS engine / runtime tarafı)  
-> **Hedef dizin (PC):** `D:\6_ios_menu` (`D:\6\GTA6.Xbox.v1.0.2.1` **SALT OKUNUR** — dokunulmayacak; tüm türetilmiş çıktılar yalnızca `D:\6_ios_menu` altına yazılacak ve **yalnızca LAN / Wi-Fi Sync** üzerinden telefona aktarılacak, **asla GitHub'a commit edilmeyecek**).
+> **Hedef dizin (PC):** `D:\6_ios_menu` (`D:\6\GTA6.Xbox.v1.0.2.1` **SALT OKUNUR** — asla değiştirilmeyecek; tüm türetilmiş çıktılar yalnızca `D:\6_ios_menu` altına yazılacak ve **yalnızca LAN / Wi-Fi Sync** üzerinden telefona aktarılacak, **asla GitHub'a veya `.ipa` içine girmeyecek**).
 
 ---
 
-## Mevcut Durum (iPhone 13 / A15, iOS 27.2.1)
+## 1. Ajan B Tarafında Yapılan Tüm Değişiklikler (Cihazda Doğrulanmış İlerleme)
 
-Commit `0361356` cihaz testinde oyun şu noktaya kadar ulaştı:
-- `game state 0x2 (threads 82)`, 0 unimplemented import, 0 ISA trap, 0 JIT helper detach.
-- `ExecuteCommandLists`, 22 doku dolumu, GPU timestamp ve `CAMetalLayer` üzerinde `1920x1080` swapchain açıldı.
-- Bellek ~320 MiB / 2220 MiB bütçe.
-- İlk `PresentX` içindeki ham COM `GetDesc()`/`GetHeapProperties()` `SIGBUS` çökmesi (ve `package_splash` / `QueueValues` eşdeğerleri) bir önceki kod commit'inde düzeltildi.
+Aşağıdaki düzeltmelerin tamamı `origin/main` üzerinde derlendi (`GameAssets=0`) ve iPhone 13 (A15, 4 GB RAM, iOS 27.2.1, SideStore + Madeira built-in JIT) üzerinde test edildi:
+
+1. **JIT & XMem / Bellek & Yaşam Döngüsü (`151b08d`, `a86d678`, `aeb95ab`):**
+   - `__XMemAllocationHooks__` guest callback'leri ARM64 doğrudan çağrı yerine `gta6rt_isa_call_guest4` ile çalıştırıldı (ilk SIGBUS çözüldü).
+   - iOS'ta `GTA6RT_FEX_TSO=0` ayarlandı (TSO unaligned trap kaynaklı Madeira JIT helper detach sorunu çözüldü).
+   - `MemoryHost` açılış 64 MiB sızıntısı kaldırıldı; `silent_audio` CRTP, `lifecycle.cpp` (`td.fn`), `FAILED((host_call_com<...>))` makro parantezleri ve `pickingPairing` düzeltildi.
+2. **COM Thunk Güvenliği & Uygulama İkonu (`a1bce54`, `0361356`, `3840ef2`):**
+   - `Object::QueryInterface`/`SetName` unqualified virtual self-call'ları (`Object::AddRef`, `Object::SetPrivateData`) düzeltildi.
+   - `PlacedDepthTexture` (`kGuestVtableSlots=15`), `PsoStreamRecord` (`d3d12_xs_pso_stream.cpp`), `d3d12_xs_rootsig.cpp`, `d3d12_xs.cpp`, `xbox_present.cpp` (`GetDesc` slot 10 out-ptr + `GetHeapProperties` slot 14), `package_splash.cpp` (`WriteToSubresource` slot 12 + `host_release`), `d3d12_xs_device.cpp` (`splash` `host_release`) ve `d3d12_xs_list_values.h` (`QueueValues`) ham COM çağrıları `rt::com_thunk::host_*` güvenli çağrılara geçirildi.
+   - `mtl_pipeline.mm`: Metal shader derlendikten sonra MSL kaynak metni belleği (`source_.clear(); shrink_to_fit()`) boşaltılıyor (~145 MiB'a kadar tasarruf).
+   - `d3d12_metal_device.cpp`: `DeviceState::info` Metal yetenekleriyle dolduruldu; `metal_shaders.cpp` iOS'ta boşta bekleyen builder thread'leri atlıyor; `mtl_queue.mm` BC copy koruması eklendi.
+   - `AppIcon.png` (1024×1024) ve `ios/project.yml` ikon yapılandırması eklendi.
+3. **iOS FEXCore Sanal Bellek (VA) Optimizasyonu & ARM64 SEH (`1beb33a` — son IPA):**
+   - `fexcore_backend.cpp`: iOS'ta varsayılan `CONFIG_DISABLEL2CACHE = "1"` açıldı (`GTA6RT_FEX_DISABLE_L2=0` ile geçersiz kılınabilir).
+   - `LookupCache.h` / `LookupCache.cpp`: L2 kapalıyken thread başına ayrılan 256 MiB L2 tablosu/alanı tamamen kaldırıldı ve iOS'ta `MAX_L1_ENTRIES = 128 * 1024` (azami **2 MiB/thread**) yapıldı (**272 MiB/thread → 2 MiB/thread**). `VirtualAlloc` için `MAP_FAILED` kontrolü eklendi.
+   - `main.cpp`: ARM64 `register_seh_frame_exports()` tablosuna `RaiseException` (`0x406D1388` SetThreadName / `0x40010006` / `0x4001000A` bilgi kodlarını temiz devam ettirir, diğerlerini SEH dispatch'e yollar), `RtlRaiseException` ve `RtlCaptureStackBackTrace` eklendi.
 
 ---
 
-## Ajan A'dan İstenenler
+## 2. Son Cihaz Testi Sonucu (`1beb33a`, CI run `50892798190`)
 
-### 1. [P0 / KRİTİK] Native RDNA2 Shader Paketi Eksik (`slot 57`, `slot 67`, `slot 55`)
+- **VA tükenmesi tamamen çözüldü:** Stage 2 (85+ thread + Bink2 worker'ları) sanal bellek `504.4 GiB` (`0x7ff4e40000`) → **`491.0 GiB`** (`0x7be4d20000`) seviyesine düştü; `FEXCore::LookupCache::FindBlock` `SIGSEGV` çökmesi bitti.
+- **0 unimplemented import, 0 ISA trap, 0 JIT helper detach, 0 `null_pso_skips`:** `Bink2Scarlett.dll` (60/60 import) ve `RaiseException` çağrıları sorunsuz geçti.
+- **İlk kareler Metal'de sunuldu:** `CAMetalLayer` üzerinde `1920x1080` swapchain açıldı; `PresentX` 2-plane (`plane 0: 1920x1080`, `plane 1: 3840x2160` UI overlay blend) **14+ kare boyunca** aktı (`GetFrameStatisticsX` ilk kez çağrıldı, `list slot 71` 14'e ulaştı).
+- **`xgameruntime` & RPF aşamasına geçildi:** Speech synthesis ve sistem API'leri geçti, oyun ilk kez büyük sparse RPF dosyasından (`anim.rpf`) streaming okumasına ulaştı.
+- **Son durma noktası:**
+  ```text
+  [lan-range] GET failed anim.rpf [4405854208-4406116351]
+  ...
+  [I fs] fopen(t:\game-20261221-234004-17425.crash.log, w) ok
+  [seh] FATAL: unhandled exception: exception 0x80000003 EXCEPTION_BREAKPOINT at 0x141330a44
+  ```
+  `anim.rpf` sonundaki TOC/dizin aralığı LAN sunucusundan çekilemeyince sparse dosyadan `0x00` okundu ve oyun kendi `int3` Breakpad assert'iyle kapandı.
+- **Bellek gözlemi:** Stage 2'de `footprint 1111 MiB / 2218 MiB (%50)`, ancak iOS sistem genelinde `machine: pressure warn, available 9%, level 1` tetiklendi (governor `layer-evict` ve `host-caches` `0 MiB` geri kazanabildi).
 
-Cihaz `engine.log` çıktısı:
+---
+
+## 3. Ajan A'dan İstenenler (Öncelik Sırasıyla)
+
+### A) [P0 / HEMEN] `tools/lan_serve.py` Canlı Range Streaming Doğrulaması
+Oyun artık ilk kez 15 büyük sparse `.rpf` stub'ından (`anim.rpf`, `audio.rpf`, `levels.rpf`, `packs.rpf` vb.) aktif byte-range okumaya geçti.
+- **Oyun çalışırken PC'de sunucu açık kalmalı:**
+  ```powershell
+  python tools/lan_serve.py --dir D:\6_ios_menu --raw-dir D:\6\GTA6.Xbox.v1.0.2.1 --port 8765
+  ```
+- Doğrulanacaklar:
+  1. Başlangıç çıktısında `Raw range store: D:\6\GTA6.Xbox.v1.0.2.1` görünüyor olmalı (`DISABLED` değil).
+  2. PC'nin LAN IP'si `192.168.1.106` (veya telefon uygulamasındaki Wi-Fi Sync URL'si güncel IP ile eşleşiyor) ve Windows Firewall TCP `8765` girişine izin veriyor olmalı.
+  3. PC'den hızlı yerel test: `GET http://192.168.1.106:8765/raw/anim.rpf` (`Range: bytes=4405854208-4406116351`) → **HTTP 206**, `Content-Length: 262144` dönmeli.
+  4. Cihazda oyun açıldığında PC konsolunda `[lan-raw] anim.rpf [...]` satırlarının aktığı doğrulanmalı.
+
+### B) [P0 / KRİTİK] Native RDNA2 Shader Paketi Eksik (`slot 57`, `slot 67`, `slot 55`)
+Son testte de `engine.log` hâlâ şunu bildiriyor:
 ```text
 [rt] d3d12-metal: shader store: 2530 metallibs from .../Documents/game/shaders/manifest.tsv
 [rt] d3d12: 2530 translated shaders (0 fspx, 0 fspx_compute, 0 fspx_gfx, 0 bvh, 12 exe) from .../Documents/game/shaders/spirv
@@ -30,18 +70,12 @@ Cihaz `engine.log` çıktısı:
 [rt] d3d12_xs: derived pipeline state (device slot 55) refused: base PSO has no kept stream
 ```
 
-**Sorun:**
-- Telefondaki `shaders/spirv/index.json` yalnızca 2530 DXBC/DXIL (`exe` dahil) shader'ı içeriyor; **`0 fspx`, `0 fspx_compute`, `0 fspx_gfx`, `0 bvh`** ve **`native_hashes.txt` yok**.
-- Bu yüzden:
-  1. `slot 67` (`DeserializeComputePipelineStateX` — native RDNA2 compute PSO'ları) 41+ kez `E_INVALIDARG (0x80070057)` ile reddediliyor.
-  2. `slot 57` (`DeserializeGraphicsPipelineStateX` — native RDNA2 graphics PSO'ları) önce `native_hashes.txt` bulamıyor, fallback'te `fspx_gfx` boş olduğu için 17+ kez reddediliyor.
-  3. `slot 55` (`CreateDerivedPipelineState`) taban PSO reddedildiği için `base PSO has no kept stream` ile düşüyor.
-- **Sonuç:** `PresentX` geçse bile native RDNA2 shader kullanan UI/sahne geçişleri çizilemeyebilir (siyah/eksik kare riski).
+**Etki:** `PresentX` artık çalışıyor olsa da, native RDNA2 shader (`slot 57` / `slot 67`) kullanan UI/sahne geçişleri reddedildiği için ekranda boş/eksik/siyah kare çıkma riski çok yüksek.
 
-**İstenen İş:**
-1. `D:\6_ios_menu\shaders\spirv\` içine eksik **`native_hashes.txt`** dosyasını üret/ekle.
-2. `D:\6_ios_menu\shaders\spirv\index.json` ve karşılık gelen çevirileri **`fspx` / `fspx_compute`** (slot 67) ve **`fspx_gfx`** (slot 57) girişlerini kapsayacak şekilde yeniden üret.
-   - İlk açılışta cihazın aradığı örnek `slot 57` `kind-6` sha256'ları (tamamı `engine.log`'dan):
+**İstenen İş (`D:\6_ios_menu` altında):**
+1. `D:\6_ios_menu\shaders\spirv\` içine **`native_hashes.txt`** dosyasını üret/ekle.
+2. `D:\6_ios_menu\shaders\spirv\index.json` ve çevrilmiş SPIR-V dosyalarını **`fspx` / `fspx_compute`** (slot 67) ve **`fspx_gfx`** (slot 57) girişlerini kapsayacak şekilde üret.
+   - İlk açılışta cihazın aradığı örnek `slot 57` `kind-6` sha256'ları:
      - `65f97de8918c5f3741a8efe3bea29a212483356a32dcab4eeacef6da4af244a9` (512 B)
      - `07b1c309f5f4cba6f92c2a7820b5891b1edff2a5204e46caa6204f74e0590054` (384 B)
      - `d07d720fd3497f6ee2775dbd47af8854ca440f89df107c386835db461e8783b5` (448 B)
@@ -55,24 +89,28 @@ Cihaz `engine.log` çıktısı:
      - `4be08c1775ef49d5912ed25951bfd4e05231991e77a3ed5bd3f31d0e63ee4c51` (320 B)
      - `f6bfddbad6aef3cdeeca7c9a1c470baf19b7e692c1e1998d8b9333473536d95f` (320 B)
      - `04ec9d772d3009e60cdf9ba85ea0383668b23928353f3fc947fe5143f1f5201a` (320 B)
-3. Yeni eklenen `fspx` / `fspx_compute` / `fspx_gfx` shader'larının **MSL karşılıklarını** `D:\6_ios_menu\shaders\cas\` ve `D:\6_ios_menu\shaders\manifest.tsv` içine dahil et (iOS'ta runtime shader derleyici kapalı olduğu için her SPIR-V'nin önceden üretilmiş `.msl` girişi `manifest.tsv`'de bulunmalı).
-4. `tools/lan_serve.py` üzerinden Wi-Fi Sync ile telefona gönder.
+3. Yeni `fspx` / `fspx_compute` / `fspx_gfx` shader'larının **MSL karşılıklarını** `D:\6_ios_menu\shaders\cas\` ve `D:\6_ios_menu\shaders\manifest.tsv` içine dahil et (iOS'ta runtime shader derleyici kapalı).
+4. Güncellenmiş paketi `tools/lan_serve.py` + uygulamada **Wi-Fi Sync** ile telefona aktar.
+
+### C) [P1 / İLERİ DÖNÜK] Metal PSO Derleme Varyantları
+Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek bilinen MSL paket eksikleri:
+1. **Integer render-target output varyantları (`main0_o<code>`)**
+2. **Dual-source blend pixel shader varyantları (`dual`)**
+3. **Mesh shader (`split64` / `mesh_as_compute`) varyantları** (Apple A15 GPU `mesh=1` destekliyor)
 
 ---
 
-### 2. [P1 / İLERİ DÖNÜK] Metal PSO Derleme Varyantları
-
-İlk gerçek çizim PSO'ları derlenmeye başladığında karşılaşacağımız bilinen MSL paket eksikleri:
-1. **Integer render-target output varyantları (`main0_o<code>`)**: `build_ios_shaders.py` şu an bunları üretmiyorsa integer RT'ye yazan fragment shader'lar Metal PSO derlemesinde reddedilecek.
-2. **Dual-source blend (`dual`)**: iOS'ta dual-source pixel shader varyantı eksikse ilgili blend PSO'ları başarısız olur.
-3. **Mesh shader (`split64` / `mesh_as_compute`)**: Apple A15 GPU (`mesh=1`) destekliyor ancak `split64`/`mesh_as_compute` varyantı bekleyen mesh PSO'ları varsa paket içinde hazır olmalı.
+## 4. Ajan B'nin Sıradaki Olası İşleri (Bilgi Amaçlı)
+- `lan_range.cpp`: `GET failed` için `errno`/aşama teşhis logu + kısa retry + fd temizliği.
+- `xaudio2_9.dll!#1` / `mfplat` / `mfreadwrite`: Bink2 video oynatımı ses/medya API'sine ulaşırsa ARM64 `com_thunk` üzerinden sessiz XAudio2 / MFPlat sarmalayıcısı.
+- Jetsam / fiziksel bellek: Stage 2'de `footprint 1111 MiB` (`available 9%`, `pressure warn`) görüldü; ana menü yüklenirken Jetsam'e yaklaşırsa `bc=0` doku bellek tavanı / governor geri kazanımı iyileştirilecek.
 
 ---
 
-### 3. Doğrulama Kriteri (Wi-Fi Sync + Test Sonrası)
-
+## 5. Wi-Fi Sync & Sonraki Test Doğrulama Kriterleri
 - Telefonda `Documents/game/shaders/spirv/native_hashes.txt` mevcut olmalı.
-- Yeni `engine.log` içinde:
-  - `[rt] d3d12: ... translated shaders (... fspx, ... fspx_compute, ... fspx_gfx, ...)` satırında `fspx` / `fspx_compute` / `fspx_gfx` sayıları `0` olmamalı.
+- Oyun açılırken PC `lan_serve.py` konsolunda `[lan-raw] anim.rpf ...` akmalı ve `engine.log`'da `[lan-range] GET failed` görünmemeli.
+- Yeni `engine.log`'da:
+  - `translated shaders (... fspx, ... fspx_compute, ... fspx_gfx, ...)` sayıları `0` olmamalı.
   - `slot 57 needs native_hashes.txt` uyarısı kaybolmalı.
-  - `slot 67 call N failed with 0xffffffff80070057` ve `slot 57 ... no translated graphics stage in fspx_gfx` hataları düşmeli/sıfırlanmalı.
+  - `slot 67` `0x80070057` ve `slot 57` `no translated graphics stage in fspx_gfx` hataları düşmeli/sıfırlanmalı.
