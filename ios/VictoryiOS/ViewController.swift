@@ -17,9 +17,11 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     private let splashButton = UIButton(type: .system)
     private let bootButton = UIButton(type: .system)
     private let wifiSyncButton = UIButton(type: .system)
+    private let pairingButton = UIButton(type: .system)
     private let toggleHudButton = UIButton(type: .system)
     private var pickingSplash = false
     private var pickingPairing = false
+    private var autoBootAfterPairing = false
     private var engineRunning = false
     private var syncing = false
     private var baseText = ""
@@ -77,13 +79,15 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         configureButton(inspectButton, title: "Inspect PE / .vvfs", color: .systemBlue, action: #selector(pickPeFile))
         configureButton(splashButton, title: "Load Splash (xbs_splash.png)", color: .systemIndigo, action: #selector(pickSplash))
         configureButton(bootButton, title: "Boot GTA 6 (FEXCore + Metal)", color: .systemGreen, action: #selector(bootGame))
-        configureButton(wifiSyncButton, title: "Wi-Fi Sync (PC -> iPhone)", color: .systemTeal, action: #selector(promptWifiSync))
+        configureButton(wifiSyncButton, title: "Wi-Fi Sync", color: .systemTeal, action: #selector(promptWifiSync))
+        configureButton(pairingButton, title: "Pairing Sıfırla", color: .systemOrange, action: #selector(resetPairing))
         configureButton(toggleHudButton, title: "HUD", color: UIColor.darkGray.withAlphaComponent(0.85), action: #selector(toggleHud))
         view.addSubview(toggleHudButton)
         hudContainer.addSubview(inspectButton)
         hudContainer.addSubview(splashButton)
         hudContainer.addSubview(bootButton)
         hudContainer.addSubview(wifiSyncButton)
+        hudContainer.addSubview(pairingButton)
 
         NSLayoutConstraint.activate([
             hudContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
@@ -112,9 +116,14 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             bootButton.heightAnchor.constraint(equalToConstant: 48),
 
             wifiSyncButton.leadingAnchor.constraint(equalTo: hudContainer.leadingAnchor, constant: 14),
-            wifiSyncButton.trailingAnchor.constraint(equalTo: hudContainer.trailingAnchor, constant: -14),
+            wifiSyncButton.trailingAnchor.constraint(equalTo: hudContainer.centerXAnchor, constant: -6),
             wifiSyncButton.bottomAnchor.constraint(equalTo: bootButton.topAnchor, constant: -10),
             wifiSyncButton.heightAnchor.constraint(equalToConstant: 42),
+
+            pairingButton.leadingAnchor.constraint(equalTo: hudContainer.centerXAnchor, constant: 6),
+            pairingButton.trailingAnchor.constraint(equalTo: hudContainer.trailingAnchor, constant: -14),
+            pairingButton.bottomAnchor.constraint(equalTo: bootButton.topAnchor, constant: -10),
+            pairingButton.heightAnchor.constraint(equalToConstant: 42),
 
             toggleHudButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
             toggleHudButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
@@ -220,6 +229,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     private func startWifiSync(baseURLString: String) {
         syncing = true
         wifiSyncButton.isEnabled = false
+        pairingButton.isEnabled = false
         bootButton.isEnabled = false
         UIApplication.shared.isIdleTimerDisabled = true
         peText = "\n  Wi-Fi Sync: bağlanılıyor \(baseURLString)/manifest.json ..."
@@ -238,6 +248,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                 DispatchQueue.main.async {
                     self.syncing = false
                     self.wifiSyncButton.isEnabled = true
+                    self.pairingButton.isEnabled = !self.engineRunning
                     self.bootButton.isEnabled = !self.engineRunning
                     UIApplication.shared.isIdleTimerDisabled = false
                     self.tryAutoLoadSplash()
@@ -396,6 +407,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         guard let pairingData = loadPairingData() else {
             pickingSplash = false
             pickingPairing = true
+            autoBootAfterPairing = true
             peText = "\n  Built-in JIT için SideStore pairing dosyasını (.mobiledevicepairing) seçin..."
             refreshLabel()
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .item], asCopy: true)
@@ -522,6 +534,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         engineRunning = true
         splashView.isHidden = true
         bootButton.isEnabled = false
+        pairingButton.isEnabled = false
         peText = "\n  JIT (CS_DEBUGGED): true\n  Preparing Documents/game..."
         refreshLabel()
 
@@ -813,8 +826,44 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         refreshLabel()
     }
 
+    private func clearPairingFiles() -> Int {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return 0 }
+        var removed = 0
+        let direct = docs.appendingPathComponent("pairingFile.plist")
+        if fm.fileExists(atPath: direct.path) {
+            if (try? fm.removeItem(at: direct)) != nil { removed += 1 }
+        }
+        if let items = try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil) {
+            for url in items {
+                let ext = url.pathExtension.lowercased()
+                let name = url.lastPathComponent.lowercased()
+                if ext == "mobiledevicepairing" || (ext == "plist" && name.contains("pairing")) {
+                    if (try? fm.removeItem(at: url)) != nil { removed += 1 }
+                }
+            }
+        }
+        return removed
+    }
+
+    @objc private func resetPairing() {
+        guard !engineRunning && !syncing else { return }
+        let removed = clearPairingFiles()
+        bootTrace("resetPairing: removed \(removed) file(s); opening picker")
+        pickingSplash = false
+        pickingPairing = true
+        autoBootAfterPairing = false
+        peText = "\n  Pairing sıfırlandı (\(removed) dosya silindi). Yeni .mobiledevicepairing seçin..."
+        refreshLabel()
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .item], asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        present(picker, animated: true)
+    }
+
     @objc private func pickPeFile() {
         pickingPairing = false
+        autoBootAfterPairing = false
         pickingSplash = false
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .item], asCopy: true)
         picker.delegate = self
@@ -824,6 +873,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 
     @objc private func pickSplash() {
         pickingPairing = false
+        autoBootAfterPairing = false
         pickingSplash = true
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image, .png], asCopy: true)
         picker.delegate = self
@@ -833,21 +883,38 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         pickingPairing = false
+        autoBootAfterPairing = false
         pickingSplash = false
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
         if pickingPairing {
+            let shouldBoot = autoBootAfterPairing
             pickingPairing = false
+            autoBootAfterPairing = false
             let fm = FileManager.default
+            let secured = url.startAccessingSecurityScopedResource()
+            defer { if secured { url.stopAccessingSecurityScopedResource() } }
             if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first,
                let data = try? Data(contentsOf: url), !data.isEmpty {
                 let dst = docs.appendingPathComponent("pairingFile.plist")
-                try? data.write(to: dst, options: .atomic)
-                peText = "\n  Pairing kaydedildi, JIT başlatılıyor..."
-                refreshLabel()
-                bootGame()
+                do {
+                    try data.write(to: dst, options: .atomic)
+                } catch {
+                    peText = "\n  Pairing kaydedilemedi: \(error.localizedDescription)"
+                    refreshLabel()
+                    return
+                }
+                if shouldBoot {
+                    peText = "\n  Pairing kaydedildi (\(data.count) B), JIT başlatılıyor..."
+                    refreshLabel()
+                    bootGame()
+                } else {
+                    peText = "\n  Yeni pairing kaydedildi (\(data.count) B). 'Boot GTA 6' ile başlatın."
+                    bootTrace("resetPairing: saved \(url.lastPathComponent) (\(data.count) B)")
+                    refreshLabel()
+                }
                 return
             }
             peText = "\n  Pairing dosyası okunamadı."
