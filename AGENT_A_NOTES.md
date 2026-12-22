@@ -264,3 +264,15 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
    - `GTA6RT_METAL_MEMORY_REPORT_S="5"` ve `GTA6RT_METAL_MALLOC_TRACE="1"` açıldı; `mtl_memory.mm` içinde `GTA6RT_METAL_MACHINE_GUARD_MB=0` iken de malloc zone izlemesinin (`1 Hz`) çalışması sağlandı (exit 6 limiti hâlâ kapalı).
 - **Sonraki testte bakılacaklar:** Yeni IPA ile `footprint` ve `malloc` düşüşünü, governor `layer:` 9-kategori GPU dağılımını, `[rt] gpu-memory t=5s` satırını ve `[metal] malloc trace` zone kırılımını ölçüp menü karesini/kalan en büyük RAM kalemini doğrulayacağız.
 
+#### `8692fa9` Cihaz Testi & `prepare_on_bind` + `64 MiB` Arena Düzeltmesi (Ajan B)
+- **`8692fa9` doğrulanan sonuç (`+7s`):**
+  - `footprint`: `2044 MiB (%93)` → **`1603 MiB (%72)`** (`-441 MiB`).
+  - `GPU Metal allocated`: `485 MiB` → `453 MiB` (`graphics ledger 293 → 260 MiB`).
+  - Yeni 9-kategori GPU raporu çalıştı (`render targets 131`, `descriptors/arena 96 [peak 39 MiB]`, `other 30`, `present 16`, `title copies 1`).
+  - Yine `XUser AddAsync -> "Player"` sonunda cihaz geneli RAM dolduğu için (`machine wired 1291 + compressor 1678 MiB`, `available 7% → 0%`) Jetsam vurdu.
+- **Kök sebep:** Yeni 1 Hz `malloc trace` (`DefaultMallocZone 388 MiB / 1.28M blocks`) gösterdi ki `d3d12_metal_device.cpp`'de `state_.info.prepare_on_bind` hiç `true` yapılmamış ve `set_native_stream_factory` kaydedilmemişti; bu yüzden `50.478` PSO'nun tamamı lazy `Cold` yoluna uğramadan doğrudan `create_graphics_impl()` + `pcache::created()` + `MetalContext` haritasını dolduruyordu!
+- **Uygulanan düzeltmeler:**
+  1. `engine/d3d12_metal/shims/d3d12_metal_device.cpp`: `GTA6RT_METAL_PREPARE_ON_BIND` (iOS varsayılan açık) ile `state_.info.prepare_on_bind = true`, `set_device_outer()` içinde `set_native_stream_factory(outer, ...)` kaydı, `prepare_console_stream()` içinde konsol mesh stream fallback + iOS `.spv` yokluğuna karşı doğrudan `fspx_candidates()` doğrulaması.
+  2. `engine/host/src/main.cpp`: `LEONIDA_ARENA_MB` `96` → **`64`** (peak `39 MiB` ölçüldü; `-32 MiB` wired GPU RAM) ve `GTA6RT_METAL_PREPARE_ON_BIND="1"`.
+
+

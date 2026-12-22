@@ -13459,6 +13459,16 @@ public:
 #if !defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE
         state_.info.texture_compression_bc = true;
 #endif
+        state_.info.prepare_on_bind = [] {
+            const char* v = std::getenv("GTA6RT_METAL_PREPARE_ON_BIND");
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            return !v || std::strcmp(v, "0") != 0;
+#else
+            return v && std::strcmp(v, "1") == 0;
+#endif
+        }();
+        if (state_.info.prepare_on_bind)
+            std::fprintf(stderr, "[rt] d3d12-metal: prepare_on_bind enabled (PSO creation deferred until bind)\n");
         std::fprintf(stderr, "[rt] d3d12-metal: %s (%s process): argument buffers tier %u, residency sets %d, "
                              "threadgroup memory %u B, max buffer %llu MiB, working set %llu MiB\n",
                      caps.name.c_str(), caps.process_arch.c_str(), caps.argument_buffers_tier, int(caps.residency_sets),
@@ -15676,7 +15686,19 @@ public:
                                    std::unique_ptr<rt::d3d12_xs::PsoStreamRecord> record) {
         if (!out)return E_POINTER;*out=nullptr;
         PipelineStream stream{};
-        if(const auto hr=parse_pipeline_stream(source,stream);FAILED(hr))return hr;
+        bool used_console = false;
+        HRESULT parsed = parse_pipeline_stream(source, stream);
+        if ((FAILED(parsed) || (stream.as.pShaderBytecode && !stream.ms.pShaderBytecode)) &&
+            console_stream_enum_enabled()) {
+            PipelineStream console{};
+            if (SUCCEEDED(parse_pipeline_stream(source, console, true)) && !console.as.pShaderBytecode &&
+                is_mesh_container(console.ms)) {
+                stream = console;
+                parsed = S_OK;
+                used_console = true;
+            }
+        }
+        if (FAILED(parsed)) return parsed;
         const auto* library=state_.library();if(!library)return E_FAIL;
         const auto verify=[&](const char* name,const D3D12_SHADER_BYTECODE& code) {
             if(!code.BytecodeLength)return true;
@@ -15684,11 +15706,22 @@ public:
             const std::span<const std::uint8_t> bytes{static_cast<const std::uint8_t*>(code.pShaderBytecode),code.BytecodeLength};
             const std::string identity=std::string(name)+leonida::sha256_hex(bytes);
             {std::lock_guard lock(verified_program_mutex_);if(verified_programs_.count(identity))return true;}
-            auto program=leonida::compute_program(bytes);
-            if(program.bytes.empty())return false;
-            bool ambiguous=false;
-            const auto candidates=library->program_candidates(name,program,&ambiguous);
-            if(candidates.empty() || ambiguous)return false;
+            if (!stream.has_cs) {
+                const auto fssm = leonida::fssm_program(bytes);
+                if (!fssm.empty()) {
+                    if (library->candidates(name, leonida::sha256_hex(fssm)).empty()) return false;
+                } else if (leonida::fspx_bare_program(bytes)) {
+                    if (library->fspx_candidates(name, leonida::sha256_hex(bytes)).empty()) return false;
+                } else {
+                    return false;
+                }
+            } else {
+                auto program=leonida::compute_program(bytes);
+                if(program.bytes.empty())return false;
+                bool ambiguous=false;
+                const auto candidates=library->program_candidates(name,program,&ambiguous);
+                if(candidates.empty() || ambiguous)return false;
+            }
             {std::lock_guard lock(verified_program_mutex_);verified_programs_.insert(identity);}
             return true;
         };
@@ -15700,7 +15733,7 @@ public:
             if((bool(g.VS.BytecodeLength)==bool(stream.ms.BytecodeLength)) || g.NumRenderTargets>8 ||
                !verify("vs",g.VS)||!verify("gs",g.GS)||!verify("ms",stream.ms)||!verify("ps",g.PS))return E_INVALIDARG;
         }
-        if(!record) record=rt::d3d12_xs::PsoStreamRecord::capture(source);
+        if(!record) record=rt::d3d12_xs::PsoStreamRecord::capture(source, used_console);
         if(!record)return E_INVALIDARG;
         auto* pipeline=new PipelineState(state_);
         pipeline->attach_device(identity());
@@ -22998,6 +23031,13 @@ void set_device_outer(ID3D12Device* device, IUnknown* outer) {
         const auto* object = DescriptorHeap::from<DescriptorHeap>(heap);
         return object && object->owns_mapped_span(start, bytes);
     });
+    if (d->state().info.prepare_on_bind) {
+        rt::d3d12_xs::set_native_stream_factory(outer, [](ID3D12Device* real, const D3D12_PIPELINE_STATE_STREAM_DESC& desc,
+                                                          REFIID iid, void** out,
+                                                          std::unique_ptr<rt::d3d12_xs::PsoStreamRecord> record) {
+            return Device::from<Device>(real)->prepare_console_stream(desc, iid, out, std::move(record));
+        });
+    }
     rt::d3d12_xs::set_device_native_graphics_factory(outer, [](ID3D12Device* real, const leonida::native_pso::GraphicsDesc& desc,
                                                                REFIID iid, void** out) {
         return Device::from<Device>(real)->create_native_graphics(desc, iid, out);
