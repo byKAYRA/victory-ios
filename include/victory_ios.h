@@ -63,6 +63,9 @@ void jit_arm_trap_fallback(void);
 /// Launches game_scarlett_master.exe on iOS via FEXCore + D3D12-on-Metal.
 int gta6rt_ios_launch(const char *exe_path, const char *package_dir, const char *run_dir, void *metal_layer);
 
+/// Sends virtual touch gamepad state (GameInput button bitmask + sticks/triggers) to GameInput shim.
+void gta6rt_gameinput_virtual_state(uint32_t buttons, float lx, float ly, float rx, float ry, float lt, float rt);
+
 #ifdef __cplusplus
 }
 #endif

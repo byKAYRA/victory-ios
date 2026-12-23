@@ -2,7 +2,11 @@
 
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
+#include <AudioToolbox/AudioToolbox.h>
 #include <mach/mach_time.h>
+
+#include <cstdio>
+#include <cstring>
 
 namespace gta6rt::audio_out {
 
@@ -16,24 +20,121 @@ uint64_t host_now_ns() {
     return tb.numer == tb.denom ? t : static_cast<uint64_t>(static_cast<__uint128_t>(t) * tb.numer / tb.denom);
 }
 
-struct Device::Impl {};
+struct Device::Impl {
+    AudioComponentInstance unit = nullptr;
+    RenderFn render = nullptr;
+    void* ctx = nullptr;
+    uint32_t channels = 2;
+
+    static OSStatus render_cb(void* ref, AudioUnitRenderActionFlags* flags, const AudioTimeStamp*, UInt32, UInt32 frames,
+                              AudioBufferList* io) {
+        auto* d = static_cast<Impl*>(ref);
+        if (d->render && io && io->mNumberBuffers == 1 && io->mBuffers[0].mNumberChannels == d->channels &&
+            io->mBuffers[0].mDataByteSize >= frames * d->channels * sizeof(float)) {
+            d->render(d->ctx, static_cast<float*>(io->mBuffers[0].mData), frames, d->channels);
+            return noErr;
+        }
+        if (io)
+            for (UInt32 b = 0; b < io->mNumberBuffers; ++b)
+                if (io->mBuffers[b].mData) std::memset(io->mBuffers[b].mData, 0, io->mBuffers[b].mDataByteSize);
+        if (flags) *flags |= kAudioUnitRenderAction_OutputIsSilence;
+        return noErr;
+    }
+};
+
 Device::Device() : impl_(new Impl()) {}
-Device::~Device() { delete impl_; }
-bool Device::prepare(uint32_t, RenderFn, void*, ChangeFn, void*, DeviceInfo* info, std::string*) {
+Device::~Device() {
+    close();
+    delete impl_;
+}
+
+bool Device::prepare(uint32_t client_rate, RenderFn render, void* ctx, ChangeFn, void*, DeviceInfo* info,
+                     std::string* error) {
+    close();
+    Impl& d = *impl_;
+    d.render = render;
+    d.ctx = ctx;
+    d.channels = 2;
+    auto fail = [&](const char* step, OSStatus st) {
+        char msg[160];
+        std::snprintf(msg, sizeof msg, "iOS RemoteIO %s: OSStatus %d", step, static_cast<int>(st));
+        if (error) *error = msg;
+        if (d.unit) {
+            AudioComponentInstanceDispose(d.unit);
+            d.unit = nullptr;
+        }
+        return false;
+    };
+
+    AudioComponentDescription desc{kAudioUnitType_Output, kAudioUnitSubType_RemoteIO, kAudioUnitManufacturer_Apple, 0, 0};
+    AudioComponent comp = AudioComponentFindNext(nullptr, &desc);
+    if (!comp) return fail("AudioComponentFindNext", -1);
+    OSStatus st = AudioComponentInstanceNew(comp, &d.unit);
+    if (st != noErr) return fail("AudioComponentInstanceNew", st);
+
+    const UInt32 enable_out = 1;
+    st = AudioUnitSetProperty(d.unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enable_out,
+                              sizeof enable_out);
+    if (st != noErr) return fail("EnableIO", st);
+
+    AudioStreamBasicDescription f{};
+    f.mSampleRate = client_rate ? client_rate : 48000;
+    f.mFormatID = kAudioFormatLinearPCM;
+    f.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+    f.mChannelsPerFrame = d.channels;
+    f.mBitsPerChannel = 32;
+    f.mFramesPerPacket = 1;
+    f.mBytesPerFrame = 4 * d.channels;
+    f.mBytesPerPacket = f.mBytesPerFrame;
+    st = AudioUnitSetProperty(d.unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &f, sizeof f);
+    if (st != noErr) return fail("StreamFormat", st);
+
+    AURenderCallbackStruct cb{&Impl::render_cb, &d};
+    st = AudioUnitSetProperty(d.unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb);
+    if (st != noErr) return fail("SetRenderCallback", st);
+
+    UInt32 max_frames = 4096;
+    AudioUnitSetProperty(d.unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &max_frames,
+                         sizeof max_frames);
+
+    st = AudioUnitInitialize(d.unit);
+    if (st != noErr) return fail("AudioUnitInitialize", st);
+
     if (info) {
         info->id = 1;
-        info->channels = 2;
-        info->rate = 48000;
+        info->channels = d.channels;
+        info->rate = static_cast<uint32_t>(f.mSampleRate);
         info->io_frames = 512;
         info->latency_frames = 512;
-        info->max_frames = 4096;
-        info->name = "iOS Null Audio";
+        info->max_frames = max_frames;
+        info->layout = layout_from_mask(default_mask(d.channels), d.channels);
+        info->name = "iOS RemoteIO";
     }
-    return false;
+    return true;
 }
-bool Device::start(std::string*) { return false; }
-void Device::close() {}
-bool Device::open() const { return false; }
+
+bool Device::start(std::string* error) {
+    if (!impl_->unit) return false;
+    const OSStatus st = AudioOutputUnitStart(impl_->unit);
+    if (st != noErr) {
+        char msg[128];
+        std::snprintf(msg, sizeof msg, "iOS RemoteIO start: OSStatus %d", static_cast<int>(st));
+        if (error) *error = msg;
+        return false;
+    }
+    return true;
+}
+
+void Device::close() {
+    if (!impl_->unit) return;
+    AudioOutputUnitStop(impl_->unit);
+    AudioUnitUninitialize(impl_->unit);
+    AudioComponentInstanceDispose(impl_->unit);
+    impl_->unit = nullptr;
+}
+
+bool Device::open() const { return impl_->unit != nullptr; }
+
 bool Device::query_default(uint32_t* id, uint32_t* channels, uint32_t* rate) {
     if (id) *id = 1;
     if (channels) *channels = 2;

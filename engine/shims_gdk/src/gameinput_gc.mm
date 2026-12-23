@@ -563,4 +563,30 @@ void gta6rt_gameinput_mouse_motion(double dx, double dy_up) { rt::gameinput_mac:
 void gta6rt_gameinput_mouse_buttons(int left, int right) { rt::gameinput_mac::mouse_buttons(left != 0, right != 0); }
 void gta6rt_gameinput_mouse_release(void) { rt::gameinput_mac::mouse_release(); }
 int gta6rt_gameinput_mouse_active(void) { return rt::gameinput_mac::mouse_pad_active() ? 1 : 0; }
+
+void gta6rt_gameinput_virtual_state(uint32_t buttons, float lx, float ly, float rx, float ry, float lt, float rt) {
+    static std::mutex vmu;
+    static uint64_t vhandle = 0;
+    std::lock_guard lock(vmu);
+    auto& s = rt::gameinput_mac::sink();
+    if (!vhandle) {
+        rt::gameinput_mac::PadDesc desc;
+        desc.key = "ios-virtual-pad";
+        desc.name = "iOS Touch Gamepad";
+        desc.kind = rt::gameinput_mac::PadKind::Controller;
+        desc.wireless = false;
+        vhandle = s.connect(desc);
+        std::fprintf(stderr, "[rt] gameinput: iOS virtual touch gamepad connected (handle=%llu)\n",
+                     static_cast<unsigned long long>(vhandle));
+    }
+    rt::gameinput_mac::PadState st;
+    st.buttons = buttons;
+    st.lx = rt::gameinput_mac::clamp_unit(lx, -1.0f, 1.0f);
+    st.ly = rt::gameinput_mac::clamp_unit(ly, -1.0f, 1.0f);
+    st.rx = rt::gameinput_mac::clamp_unit(rx, -1.0f, 1.0f);
+    st.ry = rt::gameinput_mac::clamp_unit(ry, -1.0f, 1.0f);
+    st.lt = rt::gameinput_mac::clamp_unit(lt, 0.0f, 1.0f);
+    st.rt = rt::gameinput_mac::clamp_unit(rt, 0.0f, 1.0f);
+    s.state(vhandle, st, false);
+}
 }

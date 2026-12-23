@@ -1,4 +1,5 @@
 import UIKit
+import AVFoundation
 import QuartzCore
 import UniformTypeIdentifiers
 import Darwin
@@ -8,9 +9,17 @@ final class MetalHostView: UIView {
     var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 }
 
+final class PassthroughView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
+
 final class ViewController: UIViewController, UIDocumentPickerDelegate {
     private let metalView = MetalHostView()
     private let splashView = UIImageView()
+    private let padContainer = PassthroughView()
     private let hudContainer = UIView()
     private let label = UILabel()
     private let inspectButton = UIButton(type: .system)
@@ -19,6 +28,8 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     private let wifiSyncButton = UIButton(type: .system)
     private let pairingButton = UIButton(type: .system)
     private let toggleHudButton = UIButton(type: .system)
+    private let togglePadButton = UIButton(type: .system)
+    private var virtualButtons: UInt32 = 0
     private var pickingSplash = false
     private var pickingPairing = false
     private var autoBootAfterPairing = false
@@ -53,9 +64,20 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         super.viewDidLoad()
         view.backgroundColor = .black
 
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+        } catch {
+            bootTrace("AVAudioSession setup failed: \(error.localizedDescription)")
+        }
+
         metalView.frame = view.bounds
         metalView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        metalView.backgroundColor = .black
+        metalView.metalLayer.backgroundColor = UIColor.black.cgColor
         metalView.metalLayer.contentsScale = UIScreen.main.scale
+        metalView.metalLayer.contentsGravity = .resizeAspect
         view.addSubview(metalView)
 
         splashView.frame = view.bounds
@@ -63,6 +85,12 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         splashView.contentMode = .scaleAspectFit
         splashView.backgroundColor = .clear
         view.addSubview(splashView)
+
+        padContainer.translatesAutoresizingMaskIntoConstraints = false
+        padContainer.isMultipleTouchEnabled = true
+        padContainer.isHidden = true
+        view.addSubview(padContainer)
+        setupVirtualPad()
 
         hudContainer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(hudContainer)
@@ -82,7 +110,10 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         configureButton(wifiSyncButton, title: "Wi-Fi Sync", color: .systemTeal, action: #selector(promptWifiSync))
         configureButton(pairingButton, title: "Pairing Sıfırla", color: .systemOrange, action: #selector(resetPairing))
         configureButton(toggleHudButton, title: "HUD", color: UIColor.darkGray.withAlphaComponent(0.85), action: #selector(toggleHud))
+        configureButton(togglePadButton, title: "Pad", color: UIColor.darkGray.withAlphaComponent(0.85), action: #selector(togglePad))
+        togglePadButton.isHidden = true
         view.addSubview(toggleHudButton)
+        view.addSubview(togglePadButton)
         hudContainer.addSubview(inspectButton)
         hudContainer.addSubview(splashButton)
         hudContainer.addSubview(bootButton)
@@ -90,6 +121,11 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         hudContainer.addSubview(pairingButton)
 
         NSLayoutConstraint.activate([
+            padContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            padContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            padContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            padContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+
             hudContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             hudContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             hudContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
@@ -129,6 +165,11 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             toggleHudButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
             toggleHudButton.widthAnchor.constraint(equalToConstant: 56),
             toggleHudButton.heightAnchor.constraint(equalToConstant: 30),
+
+            togglePadButton.trailingAnchor.constraint(equalTo: toggleHudButton.leadingAnchor, constant: -8),
+            togglePadButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
+            togglePadButton.widthAnchor.constraint(equalToConstant: 56),
+            togglePadButton.heightAnchor.constraint(equalToConstant: 30),
         ])
 
         tryAutoLoadSplash()
@@ -145,8 +186,144 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         btn.addTarget(self, action: action, for: .touchUpInside)
     }
 
+    private func makePadButton(_ title: String, bit: UInt32, tint: UIColor = UIColor(white: 0.18, alpha: 1.0),
+                               round: Bool = true) -> UIButton {
+        let btn = UIButton(type: .custom)
+        btn.setTitle(title, for: .normal)
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: round ? 16 : 12, weight: .bold)
+        btn.setTitleColor(.white, for: .normal)
+        btn.backgroundColor = tint
+        btn.alpha = 0.72
+        btn.layer.cornerRadius = round ? 24 : 10
+        btn.layer.borderWidth = 1.2
+        btn.layer.borderColor = UIColor.white.withAlphaComponent(0.45).cgColor
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.isMultipleTouchEnabled = true
+        btn.tag = Int(bit)
+        btn.addTarget(self, action: #selector(padButtonDown(_:)), for: [.touchDown, .touchDragEnter])
+        btn.addTarget(self, action: #selector(padButtonUp(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+        padContainer.addSubview(btn)
+        return btn
+    }
+
+    private func setupVirtualPad() {
+        // GameInput button bitmask (matches engine/shims_gdk/src/gameinput_pad.h)
+        let btnUp    = makePadButton("▲", bit: 0x0040, round: false)
+        let btnDown  = makePadButton("▼", bit: 0x0080, round: false)
+        let btnLeft  = makePadButton("◀", bit: 0x0100, round: false)
+        let btnRight = makePadButton("▶", bit: 0x0200, round: false)
+        let btnLB    = makePadButton("LB", bit: 0x0400, round: false)
+
+        let btnA     = makePadButton("A", bit: 0x0004, tint: UIColor.systemGreen.withAlphaComponent(0.85))
+        let btnB     = makePadButton("B", bit: 0x0008, tint: UIColor.systemRed.withAlphaComponent(0.85))
+        let btnX     = makePadButton("X", bit: 0x0010, tint: UIColor.systemBlue.withAlphaComponent(0.85))
+        let btnY     = makePadButton("Y", bit: 0x0020, tint: UIColor.systemYellow.withAlphaComponent(0.85))
+        let btnRB    = makePadButton("RB", bit: 0x0800, round: false)
+
+        let btnView  = makePadButton("View", bit: 0x0002, round: false)
+        let btnMenu  = makePadButton("Menu", bit: 0x0001, round: false)
+
+        let sz: CGFloat = 48
+        let gap: CGFloat = 4
+        NSLayoutConstraint.activate([
+            // D-Pad bottom-left
+            btnLeft.leadingAnchor.constraint(equalTo: padContainer.leadingAnchor, constant: 16),
+            btnLeft.bottomAnchor.constraint(equalTo: padContainer.bottomAnchor, constant: -(16 + sz + gap)),
+            btnLeft.widthAnchor.constraint(equalToConstant: sz),
+            btnLeft.heightAnchor.constraint(equalToConstant: sz),
+
+            btnUp.leadingAnchor.constraint(equalTo: btnLeft.trailingAnchor, constant: gap),
+            btnUp.bottomAnchor.constraint(equalTo: btnLeft.topAnchor, constant: -gap),
+            btnUp.widthAnchor.constraint(equalToConstant: sz),
+            btnUp.heightAnchor.constraint(equalToConstant: sz),
+
+            btnDown.leadingAnchor.constraint(equalTo: btnUp.leadingAnchor),
+            btnDown.topAnchor.constraint(equalTo: btnLeft.bottomAnchor, constant: gap),
+            btnDown.widthAnchor.constraint(equalToConstant: sz),
+            btnDown.heightAnchor.constraint(equalToConstant: sz),
+
+            btnRight.leadingAnchor.constraint(equalTo: btnUp.trailingAnchor, constant: gap),
+            btnRight.centerYAnchor.constraint(equalTo: btnLeft.centerYAnchor),
+            btnRight.widthAnchor.constraint(equalToConstant: sz),
+            btnRight.heightAnchor.constraint(equalToConstant: sz),
+
+            btnLB.leadingAnchor.constraint(equalTo: btnLeft.leadingAnchor),
+            btnLB.bottomAnchor.constraint(equalTo: btnUp.topAnchor, constant: -14),
+            btnLB.widthAnchor.constraint(equalToConstant: 56),
+            btnLB.heightAnchor.constraint(equalToConstant: 32),
+
+            // Face buttons (A/B/X/Y) bottom-right
+            btnB.trailingAnchor.constraint(equalTo: padContainer.trailingAnchor, constant: -16),
+            btnB.bottomAnchor.constraint(equalTo: padContainer.bottomAnchor, constant: -(16 + sz + gap)),
+            btnB.widthAnchor.constraint(equalToConstant: sz),
+            btnB.heightAnchor.constraint(equalToConstant: sz),
+
+            btnY.trailingAnchor.constraint(equalTo: btnB.leadingAnchor, constant: -gap),
+            btnY.bottomAnchor.constraint(equalTo: btnB.topAnchor, constant: -gap),
+            btnY.widthAnchor.constraint(equalToConstant: sz),
+            btnY.heightAnchor.constraint(equalToConstant: sz),
+
+            btnA.trailingAnchor.constraint(equalTo: btnY.trailingAnchor),
+            btnA.topAnchor.constraint(equalTo: btnB.bottomAnchor, constant: gap),
+            btnA.widthAnchor.constraint(equalToConstant: sz),
+            btnA.heightAnchor.constraint(equalToConstant: sz),
+
+            btnX.trailingAnchor.constraint(equalTo: btnY.leadingAnchor, constant: -gap),
+            btnX.centerYAnchor.constraint(equalTo: btnB.centerYAnchor),
+            btnX.widthAnchor.constraint(equalToConstant: sz),
+            btnX.heightAnchor.constraint(equalToConstant: sz),
+
+            btnRB.trailingAnchor.constraint(equalTo: btnB.trailingAnchor),
+            btnRB.bottomAnchor.constraint(equalTo: btnY.topAnchor, constant: -14),
+            btnRB.widthAnchor.constraint(equalToConstant: 56),
+            btnRB.heightAnchor.constraint(equalToConstant: 32),
+
+            // View & Menu bottom-center
+            btnView.trailingAnchor.constraint(equalTo: padContainer.centerXAnchor, constant: -6),
+            btnView.bottomAnchor.constraint(equalTo: padContainer.bottomAnchor, constant: -14),
+            btnView.widthAnchor.constraint(equalToConstant: 58),
+            btnView.heightAnchor.constraint(equalToConstant: 32),
+
+            btnMenu.leadingAnchor.constraint(equalTo: padContainer.centerXAnchor, constant: 6),
+            btnMenu.bottomAnchor.constraint(equalTo: padContainer.bottomAnchor, constant: -14),
+            btnMenu.widthAnchor.constraint(equalToConstant: 58),
+            btnMenu.heightAnchor.constraint(equalToConstant: 32),
+        ])
+    }
+
+    @objc private func padButtonDown(_ sender: UIButton) {
+        let bit = UInt32(sender.tag)
+        virtualButtons |= bit
+        sender.alpha = 1.0
+        gta6rt_gameinput_virtual_state(virtualButtons, 0, 0, 0, 0, 0, 0)
+    }
+
+    @objc private func padButtonUp(_ sender: UIButton) {
+        let bit = UInt32(sender.tag)
+        virtualButtons &= ~bit
+        sender.alpha = 0.72
+        gta6rt_gameinput_virtual_state(virtualButtons, 0, 0, 0, 0, 0, 0)
+    }
+
+    private func clearVirtualPad() {
+        if virtualButtons != 0 {
+            virtualButtons = 0
+            gta6rt_gameinput_virtual_state(0, 0, 0, 0, 0, 0, 0)
+        }
+        for sub in padContainer.subviews {
+            sub.alpha = 0.72
+        }
+    }
+
     @objc private func toggleHud() {
         hudContainer.isHidden.toggle()
+    }
+
+    @objc private func togglePad() {
+        padContainer.isHidden.toggle()
+        if padContainer.isHidden {
+            clearVirtualPad()
+        }
     }
 
     private struct SyncManifest: Decodable {
@@ -746,6 +923,10 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             DispatchQueue.main.async {
                 self.peText = "\n  Booting game_scarlett_master.exe (JIT=true)..."
                 self.refreshLabel()
+                self.hudContainer.isHidden = true
+                self.togglePadButton.isHidden = false
+                self.padContainer.isHidden = false
+                UIApplication.shared.isIdleTimerDisabled = true
             }
             Thread.sleep(forTimeInterval: 0.1)
             self.bootTrace("startEngineWithJIT: calling gta6rt_ios_launch (4MB stack)")
@@ -755,6 +936,12 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                 self.engineRunning = false
                 self.peText = "\n  Engine exited with code \(rc)"
                 self.bootButton.isEnabled = true
+                self.pairingButton.isEnabled = true
+                self.hudContainer.isHidden = false
+                self.padContainer.isHidden = true
+                self.togglePadButton.isHidden = true
+                self.clearVirtualPad()
+                UIApplication.shared.isIdleTimerDisabled = false
                 self.refreshLabel()
             }
         }

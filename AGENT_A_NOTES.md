@@ -275,4 +275,19 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
   1. `engine/d3d12_metal/shims/d3d12_metal_device.cpp`: `GTA6RT_METAL_PREPARE_ON_BIND` (iOS varsayılan açık) ile `state_.info.prepare_on_bind = true`, `set_device_outer()` içinde `set_native_stream_factory(outer, ...)` kaydı, `prepare_console_stream()` içinde konsol mesh stream fallback + iOS `.spv` yokluğuna karşı doğrudan `fspx_candidates()` doğrulaması.
   2. `engine/host/src/main.cpp`: `LEONIDA_ARENA_MB` `96` → **`64`** (peak `39 MiB` ölçüldü; `-32 MiB` wired GPU RAM) ve `GTA6RT_METAL_PREPARE_ON_BIND="1"`.
 
-
+#### `d4bfc75` Cihaz Testi (Jetsam Duvarı Aşıldı!) & Yeni Düzeltme Paketi (Ajan B)
+- **`d4bfc75` cihaz testi sonucu (iPhone 13, 4 GB RAM — dönüm noktası):**
+  - **Jetsam'den sağ çıktı (`+19s`):** Uygulama artık Jetsam tarafından öldürülmedi!
+  - `PipelineState::create_graphics`: `50.478` → **`1`**, PSO hazırlama süresi yarıya indi (`6.17s → 3.17s`), `DefaultMallocZone` `388 MiB / 1.28M` → **`316–320 MiB / 903K`**.
+  - **Tüm `50.568` graphics + `1.207` compute PSO tamamlandı**, `XUser AddAsync -> "Player"` geçti, **`draw slots: 12:126` (126 gerçek çizim komutu gönderildi!)**.
+  - **Tek durma sebebi (`+19s`):** `[lan-range] GET failed packs.rpf [4783865856-4784127999]` → sparse dosyadan sıfır okununca Breakpad `EXCEPTION_BREAKPOINT` (`exe+0x1330a44`).
+- **Uygulanan düzeltmeler (bu commit):**
+  1. **`lan_range.cpp` dayanıklılık & ayrıntılı teşhis:** `do_http()` 4 denemeye çıkarıldı (`150ms` bekleme), daha önce hemen başarısız olan `recv_body` ve `bad_hdr` hatalarında yeniden deneme eklendi, bağlantı zaman aşımı `3s → 5s`, backoff eşiği `3 → 5` hata (`2s` bekleme) yapıldı; `GET failed` artık tam aşama + `errno` detayını (`connect`/`send`/`recv_hdr`/`recv_body`/`bad_hdr`/`backoff`) logluyor.
+  2. **Refused PSO bellek tasarrufu (`d3d12_metal_device.cpp`):** `PipelineState::make_refused()` içindeki `reason` metinleri statik havuzda intern edildi; `17.924` reddedilmiş yer tutucu PSO artık `Cold` nesnesi ayırmıyor (~9 MiB + ~90K blok tasarruf).
+  3. **Eski replaced image view temizliği (`main.cpp`):** `GTA6RT_METAL_REPLACED_RELEASE_S="5"` açıldı (`90.3 MiB` olarak görülen eski view'ları 5 sn sonra serbest bırakır).
+  4. **Gerçek iOS ses çıkışı (`device_coreaudio.cpp` + `ViewController.swift`):** `#if TARGET_OS_IPHONE` `"iOS Null Audio"` stub'ı gerçek `AudioUnit` (`kAudioUnitSubType_RemoteIO`, 48 kHz stereo float32) ile değiştirildi ve `AVAudioSession` (`.playback`, `.mixWithOthers`) aktifleştirildi.
+  5. **Görüntü oranı, HUD otomatik gizleme & dokunmatik sanal gamepad (`gameinput_gc.mm` + `victory_ios.h` + `ViewController.swift`):**
+     - `CAMetalLayer.contentsGravity = .resizeAspect` ile `1920x1080` karenin dikey/çentikli ekranda esnemesi önlendi.
+     - Oyun açılırken `hudContainer` otomatik gizleniyor (`HUD` düğmesi sağ üstte kalıyor), ekran kilidi (`isIdleTimerDisabled`) kapatılıyor.
+     - Sağ üstteki `Pad` düğmesiyle açılıp kapanabilen çoklu dokunmatik sanal gamepad (D-Pad, A/B/X/Y, LB/RB, View/Menu) `gta6rt_gameinput_virtual_state()` üzerinden doğrudan `rt::gameinput_mac::sink()` içine bağlandı.
+- **Test öncesi PC tarafı hatırlatması (Ajan A / kullanıcı):** Oyun açılırken PC'de `python tools/lan_serve.py --dir D:\6_ios_menu --raw-dir D:\6\GTA6.Xbox.v1.0.2.1 --port 8765` açık olmalı ve `/raw/packs.rpf` range isteği HTTP 206 dönmeli.

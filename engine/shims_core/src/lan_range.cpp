@@ -204,8 +204,8 @@ void record_conn_ok() {
 
 void record_conn_fail() {
     const uint32_t n = state().conn_failures.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (n >= 3) {
-        state().backoff_until_ms.store(now_ms() + 5000, std::memory_order_relaxed);
+    if (n >= 5) {
+        state().backoff_until_ms.store(now_ms() + 2000, std::memory_order_relaxed);
         state().conn_failures.store(0, std::memory_order_relaxed);
     }
 }
@@ -215,20 +215,25 @@ bool in_backoff() {
     return until > 0 && now_ms() < until;
 }
 
-int connect_socket() {
+int connect_socket(int* out_errno = nullptr) {
     State& st = state();
     struct addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     struct addrinfo* res = nullptr;
     if (::getaddrinfo(st.host.c_str(), st.port.c_str(), &hints, &res) != 0 || !res) {
+        if (out_errno) *out_errno = errno ? errno : EHOSTUNREACH;
         record_conn_fail();
         return -1;
     }
     int fd = -1;
+    int last_err = 0;
     for (auto* p = res; p; p = p->ai_next) {
         const int cand = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-        if (cand < 0) continue;
+        if (cand < 0) {
+            last_err = errno;
+            continue;
+        }
         const int flags = ::fcntl(cand, F_GETFL, 0);
         if (flags >= 0) ::fcntl(cand, F_SETFL, flags | O_NONBLOCK);
         int rc = ::connect(cand, p->ai_addr, p->ai_addrlen);
@@ -236,18 +241,22 @@ int connect_socket() {
             struct pollfd pfd{};
             pfd.fd = cand;
             pfd.events = POLLOUT;
-            rc = ::poll(&pfd, 1, 3000);
+            rc = ::poll(&pfd, 1, 5000);
             if (rc > 0) {
                 int so_err = 0;
                 socklen_t len = sizeof(so_err);
                 if (::getsockopt(cand, SOL_SOCKET, SO_ERROR, &so_err, &len) == 0 && so_err == 0) {
                     rc = 0;
                 } else {
+                    last_err = so_err ? so_err : ECONNREFUSED;
                     rc = -1;
                 }
             } else {
+                last_err = (rc == 0) ? ETIMEDOUT : errno;
                 rc = -1;
             }
+        } else if (rc < 0) {
+            last_err = errno;
         }
         if (rc == 0) {
             if (flags >= 0) ::fcntl(cand, F_SETFL, flags);
@@ -266,6 +275,7 @@ int connect_socket() {
     }
     ::freeaddrinfo(res);
     if (fd < 0) {
+        if (out_errno) *out_errno = last_err;
         record_conn_fail();
     } else {
         record_conn_ok();
@@ -273,7 +283,7 @@ int connect_socket() {
     return fd;
 }
 
-int take_socket() {
+int take_socket(int* out_errno = nullptr) {
     State& st = state();
     {
         std::lock_guard lock(st.pool_mu);
@@ -283,7 +293,7 @@ int take_socket() {
             return fd;
         }
     }
-    return connect_socket();
+    return connect_socket(out_errno);
 }
 
 void return_socket(int fd, bool healthy) {
@@ -325,11 +335,15 @@ struct HttpResp {
     bool has_content_length = false;
     bool close_conn = false;
     std::vector<uint8_t> body;
+    std::string err_detail;
 };
 
 bool do_http(const char* method, const std::string& rel, bool has_range, uint64_t start, uint64_t end,
              HttpResp& resp, bool skip_body) {
-    if (in_backoff()) return false;
+    if (in_backoff()) {
+        resp.err_detail = "backoff";
+        return false;
+    }
     State& st = state();
     const std::string path = st.base_path + "/raw/" + encode_path_segments(rel);
     std::ostringstream req;
@@ -343,10 +357,17 @@ bool do_http(const char* method, const std::string& rel, bool has_range, uint64_
     req << "\r\n";
     const std::string req_str = req.str();
 
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        const int fd = (attempt == 0) ? take_socket() : connect_socket();
-        if (fd < 0) return false;
+    std::string last_err = "unknown";
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        if (attempt >= 2) ::usleep(150000);
+        int conn_err = 0;
+        const int fd = (attempt == 0) ? take_socket(&conn_err) : connect_socket(&conn_err);
+        if (fd < 0) {
+            last_err = "connect errno=" + std::to_string(conn_err);
+            continue;
+        }
         if (!send_all(fd, req_str.data(), req_str.size())) {
+            last_err = "send errno=" + std::to_string(errno);
             return_socket(fd, false);
             continue;
         }
@@ -355,10 +376,12 @@ bool do_http(const char* method, const std::string& rel, bool has_range, uint64_
         char tmp[4096];
         size_t hdr_end = std::string::npos;
         bool rx_err = false;
+        int rx_errno = 0;
         while (hdr_end == std::string::npos && hdr_buf.size() < 65536) {
             const ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
             if (n < 0) {
                 if (errno == EINTR) continue;
+                rx_errno = errno;
                 rx_err = true;
                 break;
             }
@@ -370,6 +393,7 @@ bool do_http(const char* method, const std::string& rel, bool has_range, uint64_
             hdr_end = hdr_buf.find("\r\n\r\n");
         }
         if (rx_err || hdr_end == std::string::npos) {
+            last_err = "recv_hdr errno=" + std::to_string(rx_errno) + " bytes=" + std::to_string(hdr_buf.size());
             return_socket(fd, false);
             continue;
         }
@@ -407,8 +431,9 @@ bool do_http(const char* method, const std::string& rel, bool has_range, uint64_
         }
 
         if (resp.status == 0 || !resp.has_content_length) {
+            last_err = "bad_hdr status=" + std::to_string(resp.status);
             return_socket(fd, false);
-            return false;
+            continue;
         }
 
         if (skip_body || resp.content_length == 0) {
@@ -418,6 +443,7 @@ bool do_http(const char* method, const std::string& rel, bool has_range, uint64_
         }
 
         if (resp.content_length > kMaxHttpBodyBytes) {
+            resp.err_detail = "body_too_large=" + std::to_string(resp.content_length);
             return_socket(fd, false);
             return false;
         }
@@ -427,10 +453,12 @@ bool do_http(const char* method, const std::string& rel, bool has_range, uint64_
         if (have > 0) std::memcpy(resp.body.data(), hdr_buf.data() + body_off, have);
         size_t got = have;
         bool body_ok = true;
+        int body_errno = 0;
         while (got < want) {
             const ssize_t n = ::recv(fd, resp.body.data() + got, want - got, 0);
             if (n < 0) {
                 if (errno == EINTR) continue;
+                body_errno = errno;
                 body_ok = false;
                 break;
             }
@@ -442,12 +470,13 @@ bool do_http(const char* method, const std::string& rel, bool has_range, uint64_
         }
         return_socket(fd, body_ok && !resp.close_conn);
         if (!body_ok) {
-            record_conn_fail();
-            return false;
+            last_err = "recv_body errno=" + std::to_string(body_errno) + " got=" + std::to_string(got) + "/" + std::to_string(want);
+            continue;
         }
         record_conn_ok();
         return true;
     }
+    resp.err_detail = last_err;
     record_conn_fail();
     return false;
 }
@@ -678,7 +707,7 @@ void fetch_blocks(StubFile& stub, uint64_t first_block, uint64_t last_block) {
             if (!do_http("GET", stub.rel, true, byte_start, byte_end_excl - 1, resp, false)) {
                 ok = false;
                 log_err_limited("GET failed " + stub.rel + " [" + std::to_string(byte_start) + "-" +
-                                std::to_string(byte_end_excl - 1) + "]");
+                                std::to_string(byte_end_excl - 1) + "] (" + resp.err_detail + ")");
             } else if ((resp.status == 206 || (resp.status == 200 && byte_start == 0 && byte_end_excl == stub.orig_size)) &&
                        resp.body.size() == want_len) {
                 int rw_fd;

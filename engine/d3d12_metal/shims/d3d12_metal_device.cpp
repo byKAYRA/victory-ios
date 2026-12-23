@@ -10875,18 +10875,22 @@ public:
     }
     void set_cache_key(leonida::cached_pso::Key key) { cold().cache_key = std::move(key); }
     // make_refused_pipeline_state: registered with no pipeline, its uses skipped and counted under `reason`.
+    // Intern `reason` so thousands of refused placeholder PSOs avoid allocating a Cold struct.
     void make_refused(bool compute, const std::string& reason) {
-        Cold& c = cold();
-        c.label = reason;
-        c.failed = true;
+        const char* interned = [&] {
+            static std::mutex mu;
+            static std::unordered_set<std::string> pool;
+            std::lock_guard lock(mu);
+            return pool.insert(reason).first->c_str();
+        }();
         if (compute) {
             leonida::MetalComputePipeline e;
-            e.name = c.label.c_str();
+            e.name = interned;
             e.refused = true;
             device_.context->add_pipeline(id(), e);
         } else {
             leonida::MetalGraphicsPipeline e;
-            e.name = c.label.c_str();
+            e.name = interned;
             e.refused = true;
             device_.context->add_graphics_pipeline(id(), e);
             is_graphics_ = true;

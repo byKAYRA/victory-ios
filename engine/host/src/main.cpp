@@ -1565,8 +1565,9 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     // Report GPU memory breakdown every 5s and malloc zones every 1s for iOS Jetsam visibility.
     ios_set_env("GTA6RT_METAL_MEMORY_REPORT_S", "5");
     ios_set_env("GTA6RT_METAL_MALLOC_TRACE", "1");
-    // Bound deferred title-texture backing on 4 GiB iOS (default 0 is unlimited).
+    // Bound deferred title-texture backing and release stale replaced image views on 4 GiB iOS.
     ios_set_env("GTA6RT_METAL_TITLE_BACK_MB", "128");
+    ios_set_env("GTA6RT_METAL_REPLACED_RELEASE_S", "5");
     // iOS shader pack has no separate "dual" variant rows; avoid unconditional PSO refusal.
     ios_set_env("GTA6RT_METAL_DUAL_SOURCE", "0");
     // Keep presents ordered with held queue work and forward console barrier slots 131/132.
