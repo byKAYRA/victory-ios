@@ -394,3 +394,22 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
 4. **`fence slot 12 mirrors` polling `10 ms → 150 ms` iOS'ta (`d3d12_xs_device.cpp:1330`):** 5 mirror'da saniyede `258–294` gereksiz `gta6rt-tp` uyanışını ~`33/sn`'ye indirir (`SetEventOnCompletion` gerçek ilerlemede anında uyandırmaya devam eder).
 5. **`main.cpp` + `Info.plist`:** `LEONIDA_DSTORAGE_POOL=2`, `LEONIDA_DSTORAGE_DEPTH=8`, `LEONIDA_CONSOLE_HEAP_SCAN_STRIPES=1`, `GTA6RT_METAL_REPLACED_RELEASE_S=2`, `Info.plist` `LSEnvironment.MallocMediumZone="0"` (`libmalloc` init öncesi).
 - **Bilerek ertelenenler (test sonrası gerekirse):** `rt-alias` / `slot-133` GPU-written çizim anına erteleme (`~130–250 MiB`), `GTA6RT_METAL_RT_IN_PLACE=census`/`1`, `console heap` high-water taraması, arm64 `FSR4` (`ffx_exports.cpp:279`) bypass, `SharedCodeBufferManager` (`64 MiB` JIT low-VA güvenliği için korundu).
+
+#### `0a24b53` Cihaz Testi (pid `25929`, `151+ s` SIFIR Jetsam!) & `ShadowPages::extend` Kilitlenmesi (Ajan A)
+- **Doğrulanan dev RAM kazanımları (`9e00f0d` → `0a24b53`):**
+  - `title copies`: `161 MiB` → **`49 MiB`** (`-112 MiB`; `made swizzled BC: 157, title 36 MiB, image 29 MiB, deferred 134 MiB`)
+  - `DefaultMallocZone`: `441 MiB` → **`355 MiB`** (`-86 MiB`, 120 sn boyunca sabit `355 / 414 MiB`)
+  - `GPU Metal`: `918 MiB` → **`544 MiB`** (`-374 MiB`)
+  - `process footprint`: `2340 MiB` → **`1984 MiB`** (`-356 MiB`, **`headroom 363 MiB`**)
+  - **`151+ s` kesintisiz yaşam, SIFIR Jetsam**, `0` JIT detach, `0` `GET failed` (`5925/5925`).
+- **Yakalanan tam donma (ekranın `13 presents` / `PS_BlitColour`'da siyah kalma nedeni):**
+  - `+20.3s` itibarıyla (`t=255513s`) `tid=2017502` kalıcı olarak `add_shadow()` → `keep.extend(lo, hi)` içinde dondu (`123,733 ms` boyunca):
+    `title_window_mutex HELD (tid=2017502 held=123733 ms phase=shadow:extend va=0x785e45f580) shadow_mutex=busy (tid=2017502 held=123733 ms phase=add:extend detail=0x785e45b170)`
+  - 33 thread event/semaphore üzerinde bekledi; `mwaitx` `9,944–9,950` bekleme/10 sn; `resident 20–29 MiB, compressed 1728–1740 MiB`, `load 154.8–288.8`.
+  - iOS'ta VEH kapalı olduğu için `watch_shadow_writes()` `false` (`engine.log:542`). Buna rağmen `ShadowPages` metotları (`reopen_all`, `refresh`, `extend`, `absorb`, `add_target`, `remove_target`) her seferinde gereksiz `AcquireSRWLockExclusive(&lock_)` çağırıyordu.
+- **Uygulanan düzeltme (Ajan A):**
+  - `engine/d3d12_metal/shims/d3d12_metal_device.cpp`:
+    1. `ShadowPages` içindeki `lock_` kilidi yalnızca `watch_ == true` iken alınıyor (iOS'ta `!watch_` durumunda `shadow_mutex` / `console_heap_mutex` zaten serileştiriyor).
+    2. `ShadowPages::extend()` ön ekleme (`insert(begin(), n, 0)`) yerine temiz `Vector<T> grown` + `copy` + `swap` kullanıyor; `16 GiB` (`1<<22` sayfa) üstü bozuk aralık koruması eklendi.
+    3. `extend()` içine `extend:lock`, `extend:front`, `extend:back`, `extend:unlock` alt-aşamaları ve `> 32 MiB` aralık uyarısı eklendi (eğer kilit dışı bir gecikme kalırsa bir sonraki `last_breath.log`'da anında görülecek).
+- **Sıradaki adım (eğer `shadow:extend` geçildikten sonra Jetsam vurursa):** `rt-alias` / `slot-133 GPU-written` (`d3d12_metal_device.cpp:8912-8915`) gerçek GPU kullanımına kadar ertelenmesi (`~130–250 MiB`) ve `console descriptor heap` high-water taraması (`85.3 ms/sub`).

@@ -349,10 +349,10 @@ public:
     }
     // Every page made read-only here is read-write again: the title's pages outlive the buffer.
     void reopen_all() {
-        AcquireSRWLockExclusive(&lock_);
+        if (watch_) AcquireSRWLockExclusive(&lock_);
         if (std::any_of(state_.begin(), state_.end(), [](std::uint8_t s) { return s & kProtected; }))
             reopen_locked(first_, last_);
-        ReleaseSRWLockExclusive(&lock_);
+        if (watch_) ReleaseSRWLockExclusive(&lock_);
     }
     ShadowPages(const ShadowPages&) = delete;
     ShadowPages& operator=(const ShadowPages&) = delete;
@@ -411,7 +411,7 @@ public:
                    value[0] != '0';
         }();
         set_phase("refresh:lock");
-        AcquireSRWLockExclusive(&lock_);
+        if (watch_) AcquireSRWLockExclusive(&lock_);
         // Pages whose mapping, commitment or protection changed since the last walk are queried again (kRequery); the
         // rest keep what is known of them. A tracker that never walked, or whose changes the journal no longer holds,
         // walks everything.
@@ -575,7 +575,7 @@ public:
         map_generation_ = map_generation;
         const DWORD protect_error = std::exchange(protect_error_, 0);
         set_phase("refresh:unlock");
-        ReleaseSRWLockExclusive(&lock_);
+        if (watch_) ReleaseSRWLockExclusive(&lock_);
         if (protect_error)
             log_once("slot-133 shadow: VirtualProtect refused to watch the title's pages for writes, so they are "
                      "copied at every submission; error",
@@ -601,32 +601,63 @@ public:
     // DeviceState::add_shadow, with every other tracker of its device held still (shadow_mutex) and the fault
     // handler kept out (g_shadow_pages_lock exclusive). The pages [first, last) (4 KiB aligned) are covered from
     // now on; the ones new here are unknown, so the next refresh queries them.
-    void extend(std::uintptr_t first, std::uintptr_t last) {
-        AcquireSRWLockExclusive(&lock_);
+    void extend(std::uintptr_t first, std::uintptr_t last, std::atomic<const char*>* phase = nullptr) {
+        const auto set_phase = [&](const char* p) {
+            if (phase) phase->store(p, std::memory_order_release);
+        };
+        constexpr std::size_t kMaxPages = 1u << 22;  // 16 GiB sanity ceiling
+        set_phase("extend:lock");
+        // Without a VEH fault handler (iOS), shadow_mutex/console_heap_mutex already serialize every caller;
+        // skipping lock_ avoids any redundant SRWLOCK wait inside add_shadow/refresh.
+        if (watch_) AcquireSRWLockExclusive(&lock_);
         if (first < first_) {
+            set_phase("extend:front");
             const std::size_t n = (first_ - first) / kPage;
-            state_.insert(state_.begin(), n, std::uint8_t(0));
-            idle_.insert(idle_.begin(), n, std::uint8_t(0));
-            cover_.insert(cover_.begin(), n, 0u);
-            first_ = first;
+            if (n > kMaxPages || state_.size() + n > kMaxPages) {
+                std::fprintf(stderr, "[rt] d3d12: ShadowPages::extend refused huge front growth "
+                                     "first=0x%llx first_=0x%llx last_=0x%llx n=%zu\n",
+                             static_cast<unsigned long long>(first), static_cast<unsigned long long>(first_),
+                             static_cast<unsigned long long>(last_), n);
+            } else {
+                auto prepend = [n](auto& vec) {
+                    using T = typename std::decay_t<decltype(vec)>::value_type;
+                    Vector<T> grown(n + vec.size(), T(0));
+                    std::copy(vec.begin(), vec.end(), grown.begin() + std::ptrdiff_t(n));
+                    vec.swap(grown);
+                };
+                prepend(state_);
+                prepend(idle_);
+                prepend(cover_);
+                first_ = first;
+            }
         }
         if (last > last_) {
-            state_.resize((last - first_) / kPage, 0);
-            idle_.resize(state_.size(), 0);
-            cover_.resize(state_.size(), 0);
-            last_ = last;
+            set_phase("extend:back");
+            const std::size_t total = (last - first_) / kPage;
+            if (total > kMaxPages) {
+                std::fprintf(stderr, "[rt] d3d12: ShadowPages::extend refused huge back growth "
+                                     "first_=0x%llx last_=0x%llx last=0x%llx total=%zu\n",
+                             static_cast<unsigned long long>(first_), static_cast<unsigned long long>(last_),
+                             static_cast<unsigned long long>(last), total);
+            } else {
+                state_.resize(total, 0);
+                idle_.resize(total, 0);
+                cover_.resize(total, 0);
+                last_ = last;
+            }
         }
         alias_generation_ = ~std::uint64_t(0);  // the new pages' alias marks
         watch_generation_ = ~std::uint64_t(0);  // and whether they are write-watched
-        ReleaseSRWLockExclusive(&lock_);
+        set_phase("extend:unlock");
+        if (watch_) ReleaseSRWLockExclusive(&lock_);
     }
 
     // Likewise: takes over `other`'s targets, pages and what is known of them (inside this tracker's range, which
     // never shares a page with it before). `other` is left with nothing to reopen: the caller unregisters and
     // deletes it, and the pages it made read-only are this tracker's now.
     void absorb(ShadowPages& other) {
-        AcquireSRWLockExclusive(&lock_);
-        AcquireSRWLockExclusive(&other.lock_);
+        if (watch_) AcquireSRWLockExclusive(&lock_);
+        if (other.watch_) AcquireSRWLockExclusive(&other.lock_);
         const std::size_t at = (other.first_ - first_) / kPage;
         for (std::size_t i = 0; i < other.state_.size(); ++i) {
             state_[at + i] |= other.state_[i];
@@ -649,18 +680,18 @@ public:
         faults_.fetch_add(other.faults(), std::memory_order_relaxed);
         std::fill(other.state_.begin(), other.state_.end(), std::uint8_t(0));
         other.targets_.clear();
-        ReleaseSRWLockExclusive(&other.lock_);
+        if (other.watch_) ReleaseSRWLockExclusive(&other.lock_);
         index_targets();
-        ReleaseSRWLockExclusive(&lock_);
+        if (watch_) ReleaseSRWLockExclusive(&lock_);
     }
 
     // Likewise: [begin, end), inside the covered pages, is copied to `shadow` from now on. fill() it next.
     void add_target(std::uintptr_t begin, std::uintptr_t end, std::uint8_t* shadow) {
-        AcquireSRWLockExclusive(&lock_);
+        if (watch_) AcquireSRWLockExclusive(&lock_);
         targets_.push_back({begin, end, shadow});
         for (std::uintptr_t p = begin & ~(kPage - 1); p < end; p += kPage) ++cover_[(p - first_) / kPage];
         index_targets();
-        ReleaseSRWLockExclusive(&lock_);
+        if (watch_) ReleaseSRWLockExclusive(&lock_);
     }
 
     // A new target's first copy, of the pages as they are now; their watched state is not touched. A page this
@@ -693,7 +724,7 @@ public:
         const auto it =
             std::find_if(targets_.begin(), targets_.end(), [shadow](const Target& t) { return t.shadow == shadow; });
         if (it == targets_.end()) return false;
-        AcquireSRWLockExclusive(&lock_);
+        if (watch_) AcquireSRWLockExclusive(&lock_);
         const std::size_t i_end = (((it->end + kPage - 1) & ~(kPage - 1)) - first_) / kPage;
         for (std::size_t i = ((it->begin & ~(kPage - 1)) - first_) / kPage; i < i_end;) {
             if (--cover_[i]) {
@@ -709,7 +740,7 @@ public:
         targets_.erase(it);
         index_targets();
         watch_generation_ = ~std::uint64_t(0);  // recounts the write-watched pages covered
-        ReleaseSRWLockExclusive(&lock_);
+        if (watch_) ReleaseSRWLockExclusive(&lock_);
         return true;
     }
 
@@ -2065,7 +2096,14 @@ struct DeviceState {
         }
         title_window_lock_phase.store("shadow:extend", std::memory_order_relaxed);
         sh_scope.phase("add:extend");
-        keep.extend(lo, hi);
+        if (hi > lo && (hi - lo) > (32ull << 20))
+            std::fprintf(stderr, "[rt] d3d12: add_shadow extending large range lo=0x%llx hi=0x%llx "
+                                 "(%llu MiB) keep=[0x%llx, 0x%llx) hits=%zu\n",
+                         static_cast<unsigned long long>(lo), static_cast<unsigned long long>(hi),
+                         static_cast<unsigned long long>((hi - lo) >> 20),
+                         static_cast<unsigned long long>(keep.first()), static_cast<unsigned long long>(keep.last()),
+                         hits.size());
+        keep.extend(lo, hi, &shadow_lock_phase);
         for (std::size_t k = 1; k < hits.size(); ++k) {
             title_window_lock_phase.store("shadow:absorb", std::memory_order_relaxed);
             sh_scope.phase("add:absorb");
