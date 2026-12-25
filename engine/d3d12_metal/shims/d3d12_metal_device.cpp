@@ -1970,6 +1970,33 @@ struct DeviceState {
     // (ShadowPages). The title windows below are refreshed with them. The first refresh is logged with what it cost,
     // then the refreshes of every 5 seconds.
     mutable std::mutex shadow_mutex;  // nothing else is taken under it but the ShadowPages' own locks
+    mutable std::atomic<std::uint64_t> shadow_lock_tid{0};
+    mutable std::atomic<std::uint64_t> shadow_lock_since_ms{0};
+    mutable std::atomic<std::uint64_t> shadow_lock_detail{0};
+    mutable std::atomic<const char*> shadow_lock_phase{"none"};
+    struct ShadowMutexScope {
+        const DeviceState& st;
+        std::unique_lock<std::mutex> lock;
+        ShadowMutexScope(const DeviceState& s, const char* p, std::uint64_t d = 0)
+            : st(s), lock(s.shadow_mutex) {
+            std::uint64_t tid = 0;
+            pthread_threadid_np(nullptr, &tid);
+            st.shadow_lock_tid.store(tid, std::memory_order_relaxed);
+            st.shadow_lock_detail.store(d, std::memory_order_relaxed);
+            st.shadow_lock_phase.store(p, std::memory_order_release);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count();
+            st.shadow_lock_since_ms.store(static_cast<std::uint64_t>(ms), std::memory_order_release);
+        }
+        void phase(const char* p) const { st.shadow_lock_phase.store(p, std::memory_order_release); }
+        void detail(std::uint64_t d) const { st.shadow_lock_detail.store(d, std::memory_order_relaxed); }
+        ~ShadowMutexScope() {
+            st.shadow_lock_since_ms.store(0, std::memory_order_release);
+            st.shadow_lock_tid.store(0, std::memory_order_release);
+            st.shadow_lock_phase.store("none", std::memory_order_release);
+        }
+    };
     std::vector<ShadowPagesPtr> shadows;
     std::vector<leonida::CopyPool::Task> shadow_tasks;  // refresh_shadows, under shadow_mutex
     std::uint64_t shadow_submissions = 0;
@@ -1996,7 +2023,7 @@ struct DeviceState {
         const auto begin = reinterpret_cast<std::uintptr_t>(pages), end = begin + size;
         const std::uintptr_t first = begin & ~(kPage - 1), last = (end + kPage - 1) & ~(kPage - 1);
         title_window_lock_phase.store("shadow:mutex", std::memory_order_relaxed);
-        std::lock_guard lock(shadow_mutex);
+        ShadowMutexScope sh_scope(*this, "add:scan", std::uint64_t(begin));
         std::vector<std::size_t> hits;  // ascending
         std::uintptr_t lo = first, hi = last;
         for (std::size_t i = 0; i < shadows.size(); ++i)
@@ -2007,8 +2034,10 @@ struct DeviceState {
             }
         if (hits.empty()) {
             title_window_lock_phase.store("shadow:make_tracker", std::memory_order_relaxed);
+            sh_scope.phase("add:make_tracker");
             ShadowPagesPtr tracker = make_shadow_pages(pages, shadow, size);
             title_window_lock_phase.store("shadow:refresh", std::memory_order_relaxed);
+            sh_scope.phase("add:refresh");
             tracker->refresh();
             shadows.push_back(std::move(tracker));
             return;
@@ -2019,27 +2048,33 @@ struct DeviceState {
         // what the others knew of them (the pages they made read-only stay so, now `keep`'s).
         if (watch) {
             title_window_lock_phase.store("shadow:g_lock", std::memory_order_relaxed);
+            sh_scope.phase("add:g_lock");
             AcquireSRWLockExclusive(&g_shadow_pages_lock);
         }
         title_window_lock_phase.store("shadow:extend", std::memory_order_relaxed);
+        sh_scope.phase("add:extend");
         keep.extend(lo, hi);
         for (std::size_t k = 1; k < hits.size(); ++k) {
             title_window_lock_phase.store("shadow:absorb", std::memory_order_relaxed);
+            sh_scope.phase("add:absorb");
             ShadowPages* other = shadows[hits[k]].get();
             keep.absorb(*other);
             if (watch) std::erase(shadow_pages_list(), other);
         }
         title_window_lock_phase.store("shadow:add_target", std::memory_order_relaxed);
+        sh_scope.phase("add:add_target");
         keep.add_target(begin, end, shadow);
         if (watch) ReleaseSRWLockExclusive(&g_shadow_pages_lock);
         for (std::size_t k = hits.size(); k-- > 1;) shadows.erase(shadows.begin() + std::ptrdiff_t(hits[k]));
         title_window_lock_phase.store("shadow:fill", std::memory_order_relaxed);
+        sh_scope.phase("add:fill");
         keep.fill(begin, end, shadow);
     }
     void remove_shadow(const std::uint8_t* mapped) {
-        std::lock_guard lock(shadow_mutex);
+        ShadowMutexScope sh_scope(*this, "remove:scan", reinterpret_cast<std::uintptr_t>(mapped));
         for (auto it = shadows.begin(); it != shadows.end(); ++it)
             if ((*it)->remove_target(mapped)) {
+                sh_scope.phase("remove:erase");
                 if (!(*it)->targets()) shadows.erase(it);
                 return;
             }
@@ -2107,7 +2142,7 @@ struct DeviceState {
         probe_census();  // LOCAL DIAGNOSTIC
         if (!pages) return;
         const leonida::submit_phases::Scope timed(leonida::submit_phases::shadows);
-        std::lock_guard lock(shadow_mutex);
+        ShadowMutexScope sh_scope(*this, "refresh:shadows", shadows.size());
         if (shadows.empty()) return;
         const auto start = clock::now();
         // LEONIDA_SHADOW_ALIAS_MS (0 by default: every submission): pages xmem maps at two addresses, which no guard
@@ -2131,9 +2166,12 @@ struct DeviceState {
             shadow_written += s->refresh_written();
             for (unsigned k = 0; k < shadow_copy_bytes.size(); ++k) shadow_copy_bytes[k] += s->copy_bytes()[k];
         }
+        sh_scope.phase("refresh:copy_pool");
+        sh_scope.detail(shadow_tasks.size());
         leonida::CopyPool::get().run(shadow_tasks, [](std::uint8_t* to, const std::uint8_t* from, std::size_t bytes) {
             copy_run(to, from, bytes, false);
         });
+        sh_scope.phase("refresh:log");
         const auto now = clock::now();
         const double ms = std::chrono::duration<double, std::milli>(now - start).count();
         shadow_ms += ms;
@@ -23616,12 +23654,18 @@ void stall_info(char* buf, size_t cap) {
     const std::uint64_t tid = st->title_window_lock_tid.load(std::memory_order_relaxed);
     const std::uint64_t va = st->title_window_lock_va.load(std::memory_order_relaxed);
     const char* phase = st->title_window_lock_phase.load(std::memory_order_acquire);
+    const std::uint64_t sh_since = st->shadow_lock_since_ms.load(std::memory_order_acquire);
+    const std::uint64_t sh_tid = st->shadow_lock_tid.load(std::memory_order_relaxed);
+    const std::uint64_t sh_detail = st->shadow_lock_detail.load(std::memory_order_relaxed);
+    const char* sh_phase = st->shadow_lock_phase.load(std::memory_order_acquire);
     std::uint64_t held_ms = 0;
-    if (since) {
+    std::uint64_t sh_held_ms = 0;
+    if (since || sh_since) {
         const auto now = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
                 .count());
-        if (now > since) held_ms = now - since;
+        if (since && now > since) held_ms = now - since;
+        if (sh_since && now > sh_since) sh_held_ms = now - sh_since;
     }
     bool tt_busy = false;
     {
@@ -23635,10 +23679,13 @@ void stall_info(char* buf, size_t cap) {
     }
     std::snprintf(buf, cap,
                   "  d3d12 locks: title_window_mutex %s (tid=%llu held=%llu ms phase=%s va=0x%llx) "
-                  "shadow_mutex=%s title_texture_mutex=%s\n",
+                  "shadow_mutex=%s (tid=%llu held=%llu ms phase=%s detail=0x%llx) title_texture_mutex=%s\n",
                   since ? "HELD" : "free", static_cast<unsigned long long>(tid),
                   static_cast<unsigned long long>(held_ms), phase ? phase : "?",
-                  static_cast<unsigned long long>(va), sh_busy ? "busy" : "free", tt_busy ? "busy" : "free");
+                  static_cast<unsigned long long>(va), sh_busy ? "busy" : "free",
+                  static_cast<unsigned long long>(sh_tid), static_cast<unsigned long long>(sh_held_ms),
+                  sh_phase ? sh_phase : "?", static_cast<unsigned long long>(sh_detail),
+                  tt_busy ? "busy" : "free");
 }
 
 }  // namespace rt::d3d12

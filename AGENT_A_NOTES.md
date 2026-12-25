@@ -326,3 +326,7 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
   1. **`add_shadow()` alt-aşama izleme & `g_shadow_pages_lock` koruması (`d3d12_metal_device.cpp`):** `title_window_lock_phase` artık `shadow:mutex`, `shadow:make_tracker`, `shadow:refresh`, `shadow:g_lock`, `shadow:extend`, `shadow:absorb`, `shadow:add_target`, `shadow:fill` aşamalarını bildiriyor; `watch_shadow_writes()` kapalıyken `g_shadow_pages_lock` alınmıyor.
   2. **`ShadowPages::fill` & `ShadowPages::refresh` `VirtualQuery` sonsuz döngü koruması (`d3d12_metal_device.cpp`):** `region_end > at` kontrolü eklendi (geçersiz/sıfır `RegionSize` durumunda `at` en az `kPage` ilerler).
   3. **`GTA6RT_ISA_MWAITX_MIN_US="1000"` (`main.cpp`):** iOS `mwaitx` minimum uyku adımı `200 us → 1000 us` (1 ms) yapıldı.
+
+#### `9cda50b` Cihaz Testi (`shadow_mutex` Asıl Tutanın İzlenmesi) (Ajan B)
+- **`9cda50b` cihaz testi sonucu:** İlk `[stall]` anında (`+6s`) `title_window_mutex free` iken **`shadow_mutex=busy`** idi; 11 sn sonra `make_title_window()` (`tid=1767903`) sadece `phase=shadow:mutex` üzerinde beklerken takıldı. Yani asıl kilidi tutan `refresh_shadows()`, slot-133 `add_shadow()`, veya `remove_shadow()`.
+- **Uygulanan düzeltme (bu commit):** `ShadowMutexScope` ile `shadow_mutex`'in tüm tutucuları (`refresh:shadows`, `refresh:copy_pool`, `add:*`, `remove:*`) `tid`, `held_ms`, `phase`, `detail` olarak `gta6rt_d3d12_metal_stall_info()` çıktısına eklendi.
