@@ -3,7 +3,10 @@
 #include <os/lock.h>
 #include <os/os_sync_wait_on_address.h>
 
+#include <atomic>
 #include <cerrno>
+#include <cstdio>
+#include <cstring>
 #include <map>
 #include <unordered_map>
 
@@ -540,8 +543,57 @@ void abandon_mutexes_locked(gta6rt_thread* t) {
         }
 }
 
+namespace {
+// Diagnostic wait registry: one slot per thread that ever blocked (claimed lazily), filled while it is inside
+// wait_win32. gta6rt_os_dump_waits() reads it racily, which is fine for a log line.
+struct WaitSlot {
+    std::atomic<uint64_t> start_ns{0};  // 0 = not waiting
+    uint32_t tid = 0;
+    uint32_t n = 0;
+    uint64_t timeout_ns = 0;
+    const void* obj0 = nullptr;
+    uint8_t kind0 = 0;
+    bool all = false;
+    bool alertable = false;
+};
+constexpr uint32_t kWaitSlots = 512;
+WaitSlot g_wait_slots[kWaitSlots];
+std::atomic<uint32_t> g_wait_slot_next{0};
+
+WaitSlot* my_wait_slot() {
+    static thread_local WaitSlot* mine = nullptr;
+    static thread_local bool tried = false;
+    if (!tried) {
+        tried = true;
+        const uint32_t i = g_wait_slot_next.fetch_add(1, std::memory_order_relaxed);
+        if (i < kWaitSlots) mine = &g_wait_slots[i];
+    }
+    return mine;
+}
+
+struct WaitScope {
+    WaitSlot* s;
+    WaitScope(gta6rt_waitable* const* objs, uint32_t n, bool all, uint64_t timeout_ns, bool alertable) {
+        s = my_wait_slot();
+        if (!s || n == 0 || !objs) return;
+        s->tid = gta6rt_thread_id(gta6rt_thread_current());
+        s->n = n;
+        s->timeout_ns = timeout_ns;
+        s->obj0 = objs[0];
+        s->kind0 = objs[0] ? (uint8_t)objs[0]->kind : 0xff;
+        s->all = all;
+        s->alertable = alertable;
+        s->start_ns.store(monotonic_ns() | 1, std::memory_order_release);
+    }
+    ~WaitScope() {
+        if (s) s->start_ns.store(0, std::memory_order_release);
+    }
+};
+} // namespace
+
 DWORD wait_win32(gta6rt_waitable* const* objs, uint32_t n, bool all, uint64_t timeout_ns, bool alertable) {
     uint32_t idx = 0;
+    WaitScope scope(objs, n, all, timeout_ns, alertable);
     switch (wait_core(objs, n, all, timeout_ns, alertable, &idx)) {
     case RC_OK: return WAIT_OBJECT_0 + idx;
     case RC_ABANDONED: return WAIT_ABANDONED_0 + idx;
@@ -905,5 +957,38 @@ DWORD WINAPI SleepEx(DWORD dwMilliseconds, BOOL bAlertable) {
 }
 
 void WINAPI Sleep(DWORD dwMilliseconds) { gta6rt_sleep_ns(ms_to_ns(dwMilliseconds)); }
+
+// Diagnostic: appends one line per thread blocked for at least min_ms to buf (NUL terminated, at most cap bytes).
+// Returns the number of blocked threads found. Racy by design (read from a watchdog thread).
+size_t gta6rt_os_dump_waits(char* buf, size_t cap, uint32_t min_ms) {
+    if (!buf || cap == 0) return 0;
+    buf[0] = 0;
+    static const char* const kNames[] = {"event", "semaphore", "mutex", "timer"};
+    const uint64_t now = monotonic_ns();
+    const uint32_t used = g_wait_slot_next.load(std::memory_order_relaxed);
+    const uint32_t lim = used < kWaitSlots ? used : kWaitSlots;
+    size_t len = 0, found = 0;
+    for (uint32_t i = 0; i < lim; ++i) {
+        const WaitSlot& s = g_wait_slots[i];
+        const uint64_t st = s.start_ns.load(std::memory_order_acquire);
+        if (!st) continue;
+        const uint64_t ms = now > st ? (now - st) / 1000000ull : 0;
+        if (ms < min_ms) continue;
+        const uint8_t k = s.kind0;
+        char line[200];
+        int w = snprintf(line, sizeof line, "  wait: tid %u blocked %llu ms on %s %p (n=%u%s%s) timeout %s",
+                         s.tid, (unsigned long long)ms, k < 4 ? kNames[k] : "?", s.obj0, s.n, s.all ? " all" : "",
+                         s.alertable ? " alertable" : "",
+                         s.timeout_ns == ~0ull || s.timeout_ns > 3600ull * 1000000000ull ? "inf" : "finite");
+        if (w < 0) continue;
+        if (len + (size_t)w + 2 >= cap) break;
+        memcpy(buf + len, line, (size_t)w);
+        len += (size_t)w;
+        buf[len++] = '\n';
+        buf[len] = 0;
+        ++found;
+    }
+    return found;
+}
 
 } // extern "C"

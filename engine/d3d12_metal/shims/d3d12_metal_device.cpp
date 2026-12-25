@@ -9239,8 +9239,17 @@ public:
             alias_uav_rt_ = uav_clear_target;
             binding_.alias_watch = alias_watch_.get();
         }
+        static const bool defer_streamed = [] {
+            const char* v = std::getenv("GTA6RT_METAL_DEFER_STREAMED_TITLES");
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            return !v || std::strcmp(v, "0") != 0;
+#else
+            return v && std::strcmp(v, "1") == 0;
+#endif
+        }();
         const bool defer = (defer_titles && shared_ &&
-                            (origin == TitleImageOrigin::placed || origin == TitleImageOrigin::pending_stream)) ||
+                            (origin == TitleImageOrigin::placed || origin == TitleImageOrigin::pending_stream ||
+                             (defer_streamed && origin == TitleImageOrigin::streamed))) ||
                            (alias_candidate && leonida::metal_rt_alias::enabled());
         if (defer) {
             deferred_desc_ = d;
@@ -17473,22 +17482,23 @@ private:
         return budget;
     }
     bool partial_budget_allows(std::uint64_t bytes) const { return partial_back_bytes_ + bytes <= partial_budget(); }
-    bool title_back_allowed(TitleTexture& t) {
+    bool title_back_allowed(TitleTexture& t, std::uint32_t base) {
         static const std::uint64_t budget = [] {
             const char* v = std::getenv("GTA6RT_METAL_TITLE_BACK_MB");
             return (v && *v ? std::strtoull(v, nullptr, 10) : 0ull) << 20;
         }();
         if (!budget || !t.unbound_bytes) return true;
-        if (title_back_bytes_ + t.unbound_bytes > budget) {
+        const std::uint64_t need = t.resource ? t.resource->levels_bytes(base) : t.unbound_bytes;
+        if (title_back_bytes_ + need > budget) {
             if (!t.over_budget) {
                 ++title_back_refused_;
-                title_back_refused_bytes_ += t.unbound_bytes;
+                title_back_refused_bytes_ += need;
             }
             t.over_budget = true;
             t.stale = false;
             return false;
         }
-        title_back_bytes_ += t.unbound_bytes;
+        title_back_bytes_ += need;
         return true;
     }
 
@@ -17568,9 +17578,24 @@ private:
         const std::uint32_t mips = layout.layout.mips, slices = layout.array;
         if (t.resource->in_place()) return 0;
         const bool readable = title_texture_readable(t);
+        static const std::uint32_t bc_mip_drop = [] {
+            const char* v = std::getenv("GTA6RT_METAL_BC_MIP_DROP");
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            return v && *v ? static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10)) : 1u;
+#else
+            return v && *v ? static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10)) : 0u;
+#endif
+        }();
         // A texture streamed in part: a Metal texture of its resident levels, made at its first fill and made again
-        // when the title maps more or fewer of them (begin_rebase).
-        const std::uint32_t base = readable ? t.resident_mip : 0;
+        // when the title maps more or fewer of them (begin_rebase). On non-BC GPUs (iOS A15), software-decoded BC
+        // textures expand 4-8x in RAM; dropping 1 top mip on >=256x256 2D BC textures cuts RAM and decode time 4x.
+        std::uint32_t base = readable ? t.resident_mip : 0;
+        if (bc_mip_drop && !state_.info.texture_compression_bc && slices == 1 && mips >= 3 &&
+            layout.layout.dimension == rt::xg_xs::kTexture2D &&
+            t.resource->desc().Width >= 256 && t.resource->desc().Height >= 256 &&
+            ZeroFillLog::block_compressed(int(t.resource->desc().Format))) {
+            base = std::max(base, std::min(bc_mip_drop, mips - 2));
+        }
         if (readable && t.unbound_bytes) t.resource->want_mip_base(base);
         // A deferred texture whose layout is the title's own (not guessed) and lets Metal alias it: made over the
         // title's pages now, never filled.
@@ -17593,7 +17618,7 @@ private:
                 t.back_bytes = next;
             }
         }
-        if (t.unbound_bytes && (base || t.base_floor_made)) {
+        if (t.unbound_bytes && ((readable ? t.resident_mip : 0) || t.base_floor_made)) {
             if (!t.resource->shader_views()) {
                 t.stale = false;  // nothing samples it yet: a T# naming it marks it again (note_tsharp_wanted)
                 return 0;
@@ -17613,7 +17638,7 @@ private:
                 t.back_bytes = bytes;
                 ++partial_made_;
             }
-        } else if (!title_back_allowed(t)) {
+        } else if (!title_back_allowed(t, base)) {
             return 0;
         }
         if (!staged && !t.unbound_bytes && !t.resource->staged_title())

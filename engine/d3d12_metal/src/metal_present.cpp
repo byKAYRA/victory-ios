@@ -22,6 +22,7 @@
 namespace leonida {
 
 namespace {
+std::atomic<std::uint64_t> g_presents_total{0};  // cumulative, read by the host stall watchdog
 constexpr std::int32_t kOk = 0;
 constexpr std::int32_t kFail = std::int32_t(0x80004005u);           // E_FAIL
 constexpr std::int32_t kInvalidArg = std::int32_t(0x80070057u);     // E_INVALIDARG
@@ -485,6 +486,7 @@ std::int32_t MetalPresenter::submit(const gpu::PresentDesc& desc) {
     check_plane(desc.planes[0].source);
     if (SceneProbe* scene = context_.scene()) scene->end_frame();
     context_.stats().presents.fetch_add(1, std::memory_order_relaxed);
+    g_presents_total.fetch_add(1, std::memory_order_relaxed);
     submit_phases::totals().presents.fetch_add(1, std::memory_order_relaxed);
     submit_phases::totals().present_serial.fetch_add(1, std::memory_order_relaxed);
     after_present();
@@ -692,3 +694,7 @@ bool MetalPresenter::read_back(std::vector<std::uint8_t>& rgba, std::uint32_t& w
 }
 
 }  // namespace leonida
+
+extern "C" std::uint64_t gta6rt_d3d12_metal_present_count(void) {
+    return leonida::g_presents_total.load(std::memory_order_relaxed);
+}

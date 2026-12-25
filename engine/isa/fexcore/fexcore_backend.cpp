@@ -25,12 +25,15 @@
 
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <mach/mach_vm.h>
+#include <os/os_sync_wait_on_address.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <sys/ucontext.h>
+#include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <TargetConditionals.h>
@@ -649,6 +652,192 @@ using namespace gta6rt::fex;
 
 namespace gta6rt::isa {
 
+namespace {
+
+struct FexMonitor {
+    uintptr_t line = 0;
+    uintptr_t word = 0;
+    uint64_t snap[8]{};
+    bool armed = false;
+};
+thread_local FexMonitor t_fex_mon;
+
+struct FexWaitParams {
+    uint64_t spin_ns = 2000, step_ns = 20000, min_ns = 200000, max_ns = 1000000;
+};
+FexWaitParams g_fex_wp;
+std::atomic<bool> g_fex_wp_ready{false};
+std::atomic<uint64_t> g_fex_monitors{0}, g_fex_waits{0}, g_fex_woken{0}, g_fex_timeouts{0}, g_fex_unarmed{0}, g_fex_sync_err{0};
+std::atomic<uint64_t> g_fex_last_rep{0}, g_fex_last_waits{0};
+std::atomic<uint32_t> g_fex_last_timer{0};
+
+uint64_t fex_now_ns() {
+    static const mach_timebase_info_data_t tb = [] {
+        mach_timebase_info_data_t t{};
+        mach_timebase_info(&t);
+        return t;
+    }();
+    const uint64_t t = mach_absolute_time();
+    return tb.numer == tb.denom ? t : static_cast<uint64_t>((static_cast<__uint128_t>(t) * tb.numer) / tb.denom);
+}
+
+uint64_t fex_env_us(const char* name, uint64_t def_ns) {
+    if (const char* v = getenv(name)) {
+        char* end = nullptr;
+        const unsigned long long us = strtoull(v, &end, 10);
+        if (end != v && *end == 0 && us <= 100000) return us * 1000;
+    }
+    return def_ns;
+}
+
+void fex_init_wait_params() {
+    if (g_fex_wp_ready.load(std::memory_order_acquire)) return;
+    FexWaitParams p;
+    p.spin_ns = fex_env_us("GTA6RT_ISA_MWAITX_SPIN_US", p.spin_ns);
+    p.step_ns = fex_env_us("GTA6RT_ISA_MWAITX_STEP_US", p.step_ns);
+    p.min_ns = fex_env_us("GTA6RT_ISA_MWAITX_MIN_US", p.min_ns);
+    p.max_ns = fex_env_us("GTA6RT_ISA_MWAITX_MAX_US", p.max_ns);
+    if (p.step_ns == 0) p.step_ns = 1000;
+    if (p.max_ns < p.min_ns) p.max_ns = p.min_ns;
+    g_fex_wp = p;
+    g_fex_wp_ready.store(true, std::memory_order_release);
+    log_line("fex mwaitx emulation: spin %llu us, step %llu us, budget %llu..%llu us",
+             (unsigned long long)(p.spin_ns / 1000), (unsigned long long)(p.step_ns / 1000),
+             (unsigned long long)(p.min_ns / 1000), (unsigned long long)(p.max_ns / 1000));
+}
+
+bool fex_line_changed(const FexMonitor& m) {
+    const auto* l = reinterpret_cast<const volatile uint64_t*>(m.line);
+    for (int i = 0; i < 8; ++i)
+        if (l[i] != m.snap[i]) return true;
+    return false;
+}
+
+void fex_wait_report(uint64_t t) {
+    uint64_t last = g_fex_last_rep.load(std::memory_order_relaxed);
+    if (last == 0) {
+        g_fex_last_rep.compare_exchange_strong(last, t);
+        return;
+    }
+    if (t - last < 10000000000ull || !g_fex_last_rep.compare_exchange_strong(last, t)) return;
+    const uint64_t w = g_fex_waits.load(), dw = w - g_fex_last_waits.exchange(w);
+    log_line("mwaitx: %llu waits in the last %.1f s (%llu in all: %llu woken by a write, %llu at the budget, %llu "
+             "without monitorx, %llu wait errors); title timer %u ticks",
+             (unsigned long long)dw, double(t - last) / 1e9, (unsigned long long)w,
+             (unsigned long long)g_fex_woken.load(), (unsigned long long)g_fex_timeouts.load(),
+             (unsigned long long)g_fex_unarmed.load(), (unsigned long long)g_fex_sync_err.load(),
+             g_fex_last_timer.load());
+}
+
+void fex_monitorx_thunk(gta6rt_guest_frame* f, void*) {
+    const uint64_t addr = f->rcx;
+    FexMonitor& m = t_fex_mon;
+    m.line = static_cast<uintptr_t>(addr & ~uint64_t{63});
+    m.word = static_cast<uintptr_t>(addr & ~uint64_t{7});
+    std::memcpy(m.snap, reinterpret_cast<const void*>(m.line), sizeof m.snap);
+    m.armed = true;
+    g_fex_monitors.fetch_add(1, std::memory_order_relaxed);
+}
+
+void fex_mwaitx_thunk(gta6rt_guest_frame* f, void*) {
+    const uint64_t ecx = f->rcx;
+    const uint64_t ebx = f->r8;
+    FexMonitor& m = t_fex_mon;
+    if (!m.armed) {
+        g_fex_unarmed.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    m.armed = false;
+    fex_init_wait_params();
+    g_fex_waits.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t start = fex_now_ns();
+    uint64_t budget = g_fex_wp.max_ns;
+    if (ecx & 2) {
+        const uint32_t ticks = static_cast<uint32_t>(ebx);
+        g_fex_last_timer.store(ticks, std::memory_order_relaxed);
+        // FEX scales sub-1GHz ARM64 cntvct_el0 up to ~1 GHz for guest RDTSC (~1 ns/tick); clamp to [min_ns, max_ns].
+        budget = ticks;
+    }
+    if (budget < g_fex_wp.min_ns) budget = g_fex_wp.min_ns;
+    if (budget > g_fex_wp.max_ns) budget = g_fex_wp.max_ns;
+    const uint64_t deadline = start + budget;
+    fex_wait_report(start);
+    for (uint64_t t = start; t - start < g_fex_wp.spin_ns; t = fex_now_ns()) {
+        if (fex_line_changed(m)) {
+            g_fex_woken.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        __asm__ volatile("yield");
+    }
+    uint64_t t = fex_now_ns();
+    bool use_sync = true;
+    while (t < deadline) {
+        const uint64_t step = deadline - t < g_fex_wp.step_ns ? deadline - t : g_fex_wp.step_ns;
+        bool slept = false;
+        if (use_sync) {
+            if (__builtin_available(macOS 14.4, iOS 17.4, *)) {
+                const uint64_t expect = m.snap[(m.word - m.line) / 8];
+                const int r = os_sync_wait_on_address_with_timeout(reinterpret_cast<void*>(m.word), expect, 8,
+                                                                   OS_SYNC_WAIT_ON_ADDRESS_NONE,
+                                                                   OS_CLOCK_MACH_ABSOLUTE_TIME, step ? step : 1);
+                if (r >= 0 || errno == ETIMEDOUT || errno == EINTR) {
+                    slept = true;
+                } else {
+                    g_fex_sync_err.fetch_add(1, std::memory_order_relaxed);
+                    use_sync = false;
+                }
+            } else {
+                use_sync = false;
+            }
+        }
+        if (!slept) {
+            struct timespec ts{0, static_cast<long>(step)};
+            nanosleep(&ts, nullptr);
+        }
+        if (fex_line_changed(m)) {
+            g_fex_woken.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        t = fex_now_ns();
+    }
+    g_fex_timeouts.fetch_add(1, std::memory_order_relaxed);
+}
+
+uint64_t fex_zen_wait_entry(ZenWaitKind kind) {
+    static uint64_t entries[3]{};
+    static std::atomic<bool> made{false};
+    static std::mutex mu;
+    if (!made.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (!made.load(std::memory_order_relaxed)) {
+            const char* mode = getenv("GTA6RT_ISA_MWAITX");
+            if (mode && std::strcmp(mode, "nop") == 0) {
+                log_line("mwaitx emulation off (GTA6RT_ISA_MWAITX=nop): MONITORX/MWAITX become NOPs");
+            } else {
+                gta6rt_thunk_desc d{};
+                d.kind = GTA6RT_THUNK_FRAME;
+                d.fn = reinterpret_cast<const void*>(&fex_monitorx_thunk);
+                d.debug_name = "isa!monitorx";
+                gta6rt_gva a = 0;
+                if (gta6rt_isa_make_thunk(&d, &a) == GTA6RT_OK) entries[1] = a;
+                d.fn = reinterpret_cast<const void*>(&fex_mwaitx_thunk);
+                d.debug_name = "isa!mwaitx";
+                a = 0;
+                if (gta6rt_isa_make_thunk(&d, &a) == GTA6RT_OK) entries[2] = a;
+            }
+            made.store(true, std::memory_order_release);
+        }
+    }
+    return entries[static_cast<int>(kind)];
+}
+
+}  // namespace
+
+ZenWaitStats zen_wait_stats() {
+    return ZenWaitStats{g_fex_monitors.load(), g_fex_waits.load(), g_fex_woken.load(), g_fex_timeouts.load(),
+                        g_fex_unarmed.load(), g_fex_sync_err.load()};
+}
+
 gta6rt_status backend_init(const gta6rt_isa_config*) {
     if (g_ctx) return GTA6RT_OK;
     LogMan::Throw::InstallHandler(fex_assert);
@@ -699,6 +888,7 @@ gta6rt_status backend_init(const gta6rt_isa_config*) {
     install_signals();
     fprintf(stderr, "[fex-trace] install_signals ok\n");
     gta6rt_os_set_invoker(&os_invoke, nullptr);
+    set_zen_wait_provider(&fex_zen_wait_entry);
     return GTA6RT_OK;
 }
 

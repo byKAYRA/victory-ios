@@ -899,35 +899,46 @@ void gta6rt_os_memory_report_regions(const char* why, uint64_t min_bytes, uint32
             host_sizes.push_back(r->host_size);
         }
     }
-    // The kernel walk runs without the vm lock (it takes tens of ms with the title's ~375 regions); a region
-    // released meanwhile is reported from whatever is mapped there now.
+    // The kernel walk runs without the vm lock (on macOS it takes tens of ms; on iOS with thousands of compressed 16 KiB
+    // aliases VM_REGION_EXTENDED_INFO can stall XNU's vm_map lock for 35+ seconds, so iOS skips the per-region kernel
+    // walk unless GTA6RT_OS_MEMORY_WALK_PAGES=1).
+    static const bool walk_kernel_pages = [] {
+        const char* v = getenv("GTA6RT_OS_MEMORY_WALK_PAGES");
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        return v && v[0] == '1';
+#else
+        return !v || v[0] != '0';
+#endif
+    }();
     std::vector<Line> lines;
     uint64_t res_sum = 0, comp_sum = 0, released_sum = 0, entries = 0;
     for (size_t i = 0; i < all.size(); i++) {
         Line& l = all[i];
-        mach_vm_address_t a = l.u.base;
-        const mach_vm_address_t end = l.u.base + host_sizes[i];
-        while (a < end) {
-            mach_vm_size_t sz = 0;
-            vm_region_extended_info_data_t ei;
-            mach_msg_type_number_t cnt = VM_REGION_EXTENDED_INFO_COUNT;
-            mach_port_t obj = MACH_PORT_NULL;
-            mach_vm_address_t q = a;
-            if (mach_vm_region(mach_task_self(), &q, &sz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&ei, &cnt, &obj) !=
-                    KERN_SUCCESS ||
-                q >= end)
-                break;
-            const uint64_t lo = q < a ? a : q, hi = q + sz > end ? end : q + sz;
-            if (hi > lo && sz) {
-                const double share = double(hi - lo) / double(sz);
-                const uint64_t res = (uint64_t)(double(ei.pages_resident) * double(g_host_page) * share);
-                const uint64_t cmp = (uint64_t)(double(ei.pages_swapped_out) * double(g_host_page) * share);
-                l.u.resident += res;
-                l.u.compressed += cmp;
-                if (ei.protection == VM_PROT_NONE) l.u.released_touched += res + cmp;
-                l.u.kernel_entries++;
+        if (walk_kernel_pages) {
+            mach_vm_address_t a = l.u.base;
+            const mach_vm_address_t end = l.u.base + host_sizes[i];
+            while (a < end) {
+                mach_vm_size_t sz = 0;
+                vm_region_extended_info_data_t ei;
+                mach_msg_type_number_t cnt = VM_REGION_EXTENDED_INFO_COUNT;
+                mach_port_t obj = MACH_PORT_NULL;
+                mach_vm_address_t q = a;
+                const kern_return_t kr = mach_vm_region(mach_task_self(), &q, &sz, VM_REGION_EXTENDED_INFO,
+                                                        (vm_region_info_t)&ei, &cnt, &obj);
+                if (obj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), obj);
+                if (kr != KERN_SUCCESS || q >= end) break;
+                const uint64_t lo = q < a ? a : q, hi = q + sz > end ? end : q + sz;
+                if (hi > lo && sz) {
+                    const double share = double(hi - lo) / double(sz);
+                    const uint64_t res = (uint64_t)(double(ei.pages_resident) * double(g_host_page) * share);
+                    const uint64_t cmp = (uint64_t)(double(ei.pages_swapped_out) * double(g_host_page) * share);
+                    l.u.resident += res;
+                    l.u.compressed += cmp;
+                    if (ei.protection == VM_PROT_NONE) l.u.released_touched += res + cmp;
+                    l.u.kernel_entries++;
+                }
+                a = q + sz;
             }
-            a = q + sz;
         }
         res_sum += l.u.resident;
         comp_sum += l.u.compressed;
@@ -937,7 +948,9 @@ void gta6rt_os_memory_report_regions(const char* why, uint64_t min_bytes, uint32
         if (l.u.size >= min_bytes || l.u.resident >= min_bytes) lines.push_back(l);
     }
     if (out_count) *out_count = all.size();
-    std::sort(lines.begin(), lines.end(), [](const Line& x, const Line& y) { return x.u.resident > y.u.resident; });
+    std::sort(lines.begin(), lines.end(), [](const Line& x, const Line& y) {
+        return x.u.resident != y.u.resident ? x.u.resident > y.u.resident : x.u.committed > y.u.committed;
+    });
     gta6rt_system_memory sys;
     const bool have_sys = gta6rt_os_system_memory(&sys) == GTA6RT_OK;
     const double M = 1024.0 * 1024.0;

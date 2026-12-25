@@ -6,6 +6,8 @@
 #include <gta6rt_hud/stats.h>
 
 #include <dispatch/dispatch.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <malloc/malloc.h>
@@ -26,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -616,6 +619,104 @@ void poll_thread() {
     }
 }
 
+
+// ---- last breath + stall watchdog
+//
+// iOS gives no callback before a Jetsam kill (SIGKILL), so the process keeps a rolling record on disk instead: once a
+// second it rewrites Documents/last_breath.log with its last ~45 states (jetsam headroom from os_proc_available_memory,
+// footprint, presents, game stage, governor level). The last line of that file is the state right before the kill.
+// The same thread watches the presenter: no present for kStallS seconds (after the first one) logs every blocked
+// wait (thread, object, how long) into engine.log so a frozen frame loop shows what it waits on.
+extern "C" __attribute__((weak_import)) uint64_t gta6rt_d3d12_metal_present_count(void);
+
+std::mutex g_breath_mu;
+std::deque<std::string> g_breath_ring;
+std::string g_breath_path;
+constexpr size_t kBreathLines = 45;
+constexpr double kStallS = 6.0;
+
+void breath_flush_locked() {
+    if (g_breath_path.empty()) return;
+    std::string all;
+    for (const auto& l : g_breath_ring) all += l, all += '\n';
+    const int fd = ::open(g_breath_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    const char* p = all.data();
+    size_t left = all.size();
+    while (left) {
+        const ssize_t n = ::write(fd, p, left);
+        if (n <= 0) break;
+        p += n;
+        left -= size_t(n);
+    }
+    ::close(fd);
+}
+
+void breath_note(const std::string& text) {
+    std::lock_guard lock(g_breath_mu);
+    g_breath_ring.push_back(text);
+    while (g_breath_ring.size() > kBreathLines) g_breath_ring.pop_front();
+    breath_flush_locked();
+}
+
+void breath_thread() {
+    pthread_setname_np("gta6rt-breath");
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    bool loading_seen = false;
+    uint64_t last_presents = 0, last_change_presents = 0;
+    double last_change_t = since_start(), last_stall_log = -1e9, last_stderr = -1e9;
+    bool stall_open = false;
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        const double t = since_start();
+        const uint64_t presents = gta6rt_d3d12_metal_present_count ? gta6rt_d3d12_metal_present_count() : 0;
+        if (presents != last_presents) {
+            if (stall_open) {
+                char b[120];
+                std::snprintf(b, sizeof b, "[stall] presents resumed at +%.1fs after %.1fs (total %" PRIu64 ")", t, t - last_change_t, presents);
+                std::fprintf(stderr, "[gov] %s\n", b);
+                breath_note(b);
+                stall_open = false;
+            }
+            last_presents = presents;
+            last_change_t = t;
+            last_change_presents = presents;
+        }
+        const Process p = read_process();
+        gta6rt_system_memory sys{};
+        gta6rt_os_system_memory(&sys);
+        const gpu::Info gi = gpu::sample(false);
+#if TARGET_OS_IPHONE
+        const uint64_t avail = static_cast<uint64_t>(os_proc_available_memory());
+#else
+        const uint64_t avail = 0;
+#endif
+        const std::string stage = stage_of(g_exe_base, &loading_seen);
+        char line[384];
+        std::snprintf(line, sizeof line,
+                      "+%.0fs headroom %" PRIu64 " MiB footprint %" PRIu64 " MiB gpu %" PRIu64 " MiB wired %" PRIu64
+                      " MiB comp %" PRIu64 " MiB load %.1f level %u presents %" PRIu64 " (idle %.0fs) stage \"%s\"",
+                      t, avail >> 20, p.footprint >> 20, gi.allocated >> 20, sys.wired_bytes >> 20,
+                      sys.compressor_bytes >> 20, sys.load1, g_level.load(std::memory_order_relaxed), presents,
+                      t - last_change_t, stage.c_str());
+        breath_note(line);
+        if (t - last_stderr >= 5.0) {
+            last_stderr = t;
+            std::fprintf(stderr, "[breath] %s\n", line);
+        }
+        if (last_change_presents > 0 && t - last_change_t >= kStallS && t - last_stall_log >= 10.0) {
+            last_stall_log = t;
+            stall_open = true;
+            char buf[8192];
+            const size_t n = gta6rt_os_dump_waits(buf, sizeof buf, 2000);
+            std::fprintf(stderr, "[gov] [stall] no present for %.0fs (presents %" PRIu64 ", stage \"%s\"); %zu thread(s) blocked >= 2 s:\n%s",
+                         t - last_change_t, presents, stage.c_str(), n, buf);
+            breath_note("[stall] no present for " + std::to_string(int(t - last_change_t)) + "s, " + std::to_string(n) +
+                        " thread(s) blocked >= 2s (details in engine.log)");
+        }
+    }
+}
+
 dispatch_source_t g_pressure_source = nullptr;
 
 void start_pressure_source() {
@@ -633,6 +734,7 @@ void start_pressure_source() {
         const uint32_t level = (d & DISPATCH_MEMORYPRESSURE_CRITICAL) ? 4 : (d & DISPATCH_MEMORYPRESSURE_WARN) ? 2 : 1;
         g_os_event.store(level | 0x100, std::memory_order_relaxed);
         std::fprintf(stderr, "[gov] OS memory pressure event: %s at +%.1fs\n", pressure_name(level), since_start());
+        breath_note(std::string("OS memory pressure event: ") + pressure_name(level) + " at +" + std::to_string(int(since_start())) + "s");
         g_poll_cv.notify_all();
     });
     dispatch_resume(g_pressure_source);
@@ -789,6 +891,10 @@ void start(uint64_t exe_base) {
     start_pressure_source();
     std::thread(poll_thread).detach();
     std::thread(report_thread).detach();
+    if (const char* bp = getenv("GTA6RT_LAST_BREATH_PATH"); bp && *bp) {
+        g_breath_path = bp;
+        std::thread(breath_thread).detach();
+    }
 }
 
 void finish(const char* why) {

@@ -300,6 +300,9 @@ typedef struct gta6rt_memory_stats {
     uint64_t regions;
 } gta6rt_memory_stats;
 gta6rt_status gta6rt_os_memory_stats(gta6rt_memory_stats* out);
+/* Diagnostic: fills buf with one line per thread that has been blocked in a wait for at least min_ms (thread id, how
+ * long, object kind and address, timeout class). Returns how many threads were found. Racy, for logs only. */
+size_t gta6rt_os_dump_waits(char* buf, size_t cap, uint32_t min_ms);
 /* Logs (INFO, module "os", prefix "memory:") the process totals and the largest reservations of at least
  * min_bytes (at most max_regions lines, largest resident first): base, size, committed, resident, compressed.
  * Pages aliased into several views (xmem windows) are counted in each view. GTA6RT_MEMORY_REPORT_S=N in the

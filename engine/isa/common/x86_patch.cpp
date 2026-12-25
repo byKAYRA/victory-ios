@@ -800,7 +800,7 @@ void gta6rt_isa_vshift_check_report(void) {
 
 void gta6rt_isa_monitor_wake(const void* addr) {
     if (!addr || (reinterpret_cast<uintptr_t>(addr) & 7)) return;
-    if (__builtin_available(macOS 14.4, *))
+    if (__builtin_available(macOS 14.4, iOS 17.4, *))
         os_sync_wake_by_address_all(const_cast<void*>(addr), 8, OS_SYNC_WAKE_BY_ADDRESS_NONE);
 }
 

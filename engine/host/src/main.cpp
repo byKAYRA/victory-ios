@@ -1562,11 +1562,17 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_METAL_COMPILE_LARGE", "1");
     ios_set_env("GTA6RT_METAL_ARCHIVE_CLOSE_S", "15");
     ios_set_env("GTA6RT_METAL_MACHINE_GUARD_MB", "0");
-    // Report GPU memory breakdown every 5s and malloc zones every 1s for iOS Jetsam visibility.
+    // Report GPU memory breakdown every 5s, malloc zones every 1s, and 1 Hz rolling last-breath / stall log on disk.
+    const std::string last_breath_log = std::string(run_dir) + "/../last_breath.log";
+    ios_set_env("GTA6RT_LAST_BREATH_PATH", last_breath_log.c_str());
     ios_set_env("GTA6RT_METAL_MEMORY_REPORT_S", "5");
     ios_set_env("GTA6RT_METAL_MALLOC_TRACE", "1");
-    // Bound deferred title-texture backing and release stale replaced image views on 4 GiB iOS.
-    ios_set_env("GTA6RT_METAL_TITLE_BACK_MB", "128");
+    // Defer slot-70 streamed title textures, drop 1 top mip on >=256x256 software-decoded BC textures (~4x RAM & CPU cut),
+    // fill asynchronously off the render thread, and bound total title-texture backing on 4 GiB iOS.
+    ios_set_env("GTA6RT_METAL_DEFER_STREAMED_TITLES", "1");
+    ios_set_env("GTA6RT_METAL_BC_MIP_DROP", "1");
+    ios_set_env("LEONIDA_TITLE_FILL_ASYNC", "1");
+    ios_set_env("GTA6RT_METAL_TITLE_BACK_MB", "160");
     ios_set_env("GTA6RT_METAL_REPLACED_RELEASE_S", "5");
     // iOS shader pack has no separate "dual" variant rows; avoid unconditional PSO refusal.
     ios_set_env("GTA6RT_METAL_DUAL_SOURCE", "0");
