@@ -258,6 +258,30 @@ public:
                 leonida::run_counters::refused(why);
                 leonida::run_counters::outcome(std::string("slot-57 factory: plan ") + plan_status_name(plan.status) +
                                                " (" + plan.reason + ")");
+                static std::atomic<int> diag_logged{0};
+                const int n = diag_logged.fetch_add(1, std::memory_order_relaxed);
+                if (n < 24) {
+                    std::string dig;
+                    if (plan.failed_block < np::kStageBlocks &&
+                        np::pair_state(desc.stages[plan.failed_block].records) == np::PairState::present) {
+                        const auto ds = np::record_digests(np::bytes(desc.stages[plan.failed_block].records));
+                        for (std::size_t i = 0; i < ds.size() && i < 4; ++i) {
+                            if (!dig.empty()) dig += ",";
+                            dig += np::hex(ds[i]);
+                        }
+                    }
+                    std::fprintf(stderr,
+                                 "[rt] d3d12_xs: PSO_DIAGNOSTIC slot=57 #%d status=%s reason=\"%s\" block=%zu "
+                                 "stateA=%llu stateB=%llu code=%llu rec=%llu digests=[%s]\n",
+                                 n + 1, plan_status_name(plan.status), plan.reason, plan.failed_block,
+                                 static_cast<unsigned long long>(desc.state_a.size),
+                                 static_cast<unsigned long long>(desc.state_b.size),
+                                 static_cast<unsigned long long>(
+                                     plan.failed_block < np::kStageBlocks ? desc.stages[plan.failed_block].code.size : 0),
+                                 static_cast<unsigned long long>(
+                                     plan.failed_block < np::kStageBlocks ? desc.stages[plan.failed_block].records.size : 0),
+                                 dig.c_str());
+                }
                 return plan.status == np::PlanStatus::malformed ? E_INVALIDARG : E_NOTIMPL;
             }
 

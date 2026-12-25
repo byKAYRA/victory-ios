@@ -20593,7 +20593,10 @@ public:
             return;
         }
         if (r->storage_image()) r = r->storage_image();
-        if (!r->image()) return write_buffer_uav(resource, counter, desc, destination);
+        // Match CreateShaderResourceView: keep deferred alias_watch_ textures unbacked until actual GPU use
+        // (write_image_descriptor records pending views via defer_view). Prevents eager ~96 MiB MTLHeap placement
+        // for unused render targets with uses read 0 write 0.
+        if (!r->deferrable_sample() && !r->descriptor_image()) return write_buffer_uav(resource, counter, desc, destination);
         if (counter) {
             log_once("unordered-access view of a texture with a counter resource; dimension", int(r->desc().Dimension));
             return;

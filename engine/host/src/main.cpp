@@ -1570,6 +1570,16 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_LAST_BREATH_PATH", last_breath_log.c_str());
     ios_set_env("GTA6RT_METAL_MEMORY_REPORT_S", "5");
     ios_set_env("GTA6RT_METAL_MALLOC_TRACE", "1");
+    ios_set_env("GTA6RT_METAL_MEMORY_CENSUS", "1");
+    ios_set_env("GTA6RT_OS_HEAP_CENSUS", "1");
+    ios_set_env("GTA6RT_OS_HEAP_CENSUS_S", "5");
+    // Build A: disable arm64 FSR4 history overhead, cut background T# scanner + wide bindless + per-heap V# memo,
+    // and verify whether PS_BlitColour reaches CAMetalLayer via colour poke.
+    ios_set_env("GTA6RT_UPSCALER", "bilinear");
+    ios_set_env("GTA6RT_METAL_TSHARP_SCAN", "0");
+    ios_set_env("GTA6RT_METAL_BINDLESS_WIDE", "0");
+    ios_set_env("LEONIDA_CONSOLE_VSHARP_MEMO", "0");
+    ios_set_env("LEONIDA_FSDRAW_POKE_CB", "1");
     // Defer slot-70 streamed title textures, drop 2 top mips on >=256x256 software-decoded BC textures (~16x RAM vs full RGBA8),
     // and cap title-texture backing at 48 MiB on 4 GiB iOS to survive slot-76/render-target creation spike past t=78s.
     ios_set_env("GTA6RT_METAL_DEFER_STREAMED_TITLES", "1");

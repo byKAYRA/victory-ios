@@ -1726,17 +1726,9 @@ PresentState* present_state_for(DeviceProxy* device, bool splash_only = false) {
         std::fprintf(stderr, "[rt] d3d12_xs: package splash not shown: %s\n", why);
         return nullptr;
     };
-    if (splash_only) {
-        const auto* info = rt::d3d12::vulkan_device_info(device->real);
-        if (!target) return splash_not_shown("the title has no window to show it in yet");
-        if (!info || !info->presentation) return splash_not_shown("the device cannot present");
-        splash.reset(rt::package_splash::create_texture(device->real, UINT(client.right), UINT(client.bottom)));
-        if (!splash) return splash_not_shown("its image could not be decoded or uploaded");
-    }
     std::unique_ptr<PresentState> pending(new (std::nothrow) PresentState);
     if (!pending) return nullptr;
     PresentState* state = pending.get();
-    if (!splash_only) device->present_state = pending.release();
     const bool titles = target != nullptr;
     // LOCAL: LEONIDA_WINDOW=WxH resizes the title's window without waiting on its thread (SWP_ASYNCWINDOWPOS).
     if (titles) {
@@ -1749,8 +1741,16 @@ PresentState* present_state_for(DeviceProxy* device, bool splash_only = false) {
     if (!target) {
         state->window = create_fallback_window(!hidden);
         target = state->window;
-        if (!target) return state;
+        if (!target) return splash_only ? splash_not_shown("no fallback window") : state;
         GetClientRect(target, &client);
+    }
+    if (splash_only) {
+        const auto* info = rt::d3d12::vulkan_device_info(device->real);
+        if (!info || !info->presentation) return splash_not_shown("the device cannot present");
+        splash.reset(rt::package_splash::create_texture(device->real, UINT(client.right), UINT(client.bottom)));
+        if (!splash) return splash_not_shown("its image could not be decoded or uploaded");
+    } else {
+        device->present_state = pending.release();
     }
     // No device reference for this presenter: the device's outer identity is this proxy, which owns the state, so
     // a reference would be a cycle and the proxy, the presenter and the window would never go. The proxy destroys

@@ -413,3 +413,17 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
     2. `ShadowPages::extend()` ön ekleme (`insert(begin(), n, 0)`) yerine temiz `Vector<T> grown` + `copy` + `swap` kullanıyor; `16 GiB` (`1<<22` sayfa) üstü bozuk aralık koruması eklendi.
     3. `extend()` içine `extend:lock`, `extend:front`, `extend:back`, `extend:unlock` alt-aşamaları ve `> 32 MiB` aralık uyarısı eklendi (eğer kilit dışı bir gecikme kalırsa bir sonraki `last_breath.log`'da anında görülecek).
 - **Sıradaki adım (eğer `shadow:extend` geçildikten sonra Jetsam vurursa):** `rt-alias` / `slot-133 GPU-written` (`d3d12_metal_device.cpp:8912-8915`) gerçek GPU kullanımına kadar ertelenmesi (`~130–250 MiB`) ve `console descriptor heap` high-water taraması (`85.3 ms/sub`).
+
+#### `bb062cf` Cihaz Testi (pid `26836`, `shadow:extend` Çözüldü!) & Build A Uygulaması (Ajan A)
+- **Doğrulanan ilerleme (`bb062cf`):**
+  - `ShadowPages::extend` kilitlenmesi tamamen kalktı (`8 → 16 → 32 → 35 title window`, `0` stall, `0` lock beklemesi).
+  - `console VA`: `287 → 492 MiB`, `pipelines created/compiled`: `2/2 → 3/3`.
+  - Ancak `amd_fidelityfx_upscaler_xbox.dll` (`FSR4`) + `5× CreateHeap` + `slot 76` sonrası (`t=19s→24s`) Metal `437 → 753 MiB` (`+316 MiB`), `render targets` `131 → 285 MiB` (`placed 36 / 96 MiB`, **`uses read 0 write 0`**), `imported title pages` `179 → 293 MiB`, `wired 1630 MiB` sıçrayıp `+13s`'de Jetsam + Madeira JIT helper ölümü tetikledi.
+  - **Önemli düzeltme:** `main.cpp:1555`'te `GTA6RT_METAL_TITLE_POOL="0"` zaten açık! Dolayısıyla `293 MiB` `imported title pages` yalnızca `create_host_buffer` (`LEONIDA_SLOT133_IMPORT`) ve/veya `make_in_place` (`GTA6RT_METAL_TITLE_IN_PLACE`) kaynaklıdır.
+- **Build A (3. yapay zeka değerlendirmesi + yerel araştırma birleşimi):**
+  1. **`package_splash` (`d3d12_xs_device.cpp:1729-1754`):** `splash_only` iken `find_title_window()` `nullptr` döndüğünde önce `create_fallback_window()` (`g_ios_window_layer`) oluşturuluyor → gerçek oyun açılış splash görseli sunulacak.
+  2. **`FSR4` arm64 kapatma (`ffx_exports.cpp:273-381`):** `#if defined(__aarch64__)` altında 5 `amd_fidelityfx_loader_xbox.dll` export'u (`ffxCreateContext`, `ffxDestroyContext`, `ffxConfigure`, `ffxQuery`, `ffxDispatch`) **`GTA6RT_THUNK_FRAME`** ile mevcut host handler'lara yönlendirildi (x64 jump patch emüle edilen guest DLL koduna uygulanıyor, `main.cpp:1138-1146` ile aynı). `GTA6RT_UPSCALER="bilinear"` ile `amd_fidelityfx_upscaler_xbox.dll` hiç yüklenmeyecek.
+  3. **`CreateUnorderedAccessView` lazy backing (`d3d12_metal_device.cpp:20596`):** `CreateShaderResourceView:20358` ile aynı `!r->deferrable_sample() && !r->descriptor_image()` korumasına geçirildi (`~96 MiB` kullanılmayan `rt-alias` heap ertelemesi).
+  4. **`slot 57` canlı tanı (`d3d12_xs_native_pso.h:254-284`):** İlk 24 `plan()` reddi için `PSO_DIAGNOSTIC` (`status`, `reason`, `block`, `stateA/B`, `code`, `rec`, `digests`) canlı `stderr`'e basılıyor.
+  5. **`main.cpp:1573-1582` güvenli bayraklar:** `GTA6RT_UPSCALER="bilinear"`, `GTA6RT_METAL_TSHARP_SCAN="0"`, `GTA6RT_METAL_BINDLESS_WIDE="0"`, `LEONIDA_CONSOLE_VSHARP_MEMO="0"`, `GTA6RT_METAL_MEMORY_CENSUS="1"`, `GTA6RT_OS_HEAP_CENSUS="1"`, `GTA6RT_OS_HEAP_CENSUS_S="5"`, `LEONIDA_FSDRAW_POKE_CB="1"`.
+- **Sonraki paket (Build B/C, veri gelince):** `SLOT133_IMPORT=0` vs `TITLE_IN_PLACE=0` A/B testi, loglanan eksik `slot 57`/`67` hash'lerinin `D:\6\GTA6.Xbox.v1.0.2.1\shaders.rpf`'den seçici çevrilmesi (`spirv-as` + `spirv-cross` gerekir), ardından `movies.rpf` → `.rpftoc` LAN streaming.

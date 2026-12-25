@@ -270,13 +270,35 @@ GTA6RT_GUEST_ABI std::uint32_t up_dispatch(void** context, const ffx::Header* de
     return ffx::ok;
 }
 
+#if defined(__aarch64__)
+void up_create_frame(gta6rt_guest_frame* f, void*) {
+    f->rax = up_create(reinterpret_cast<void**>(f->rcx), reinterpret_cast<ffx::Header*>(f->rdx),
+                       reinterpret_cast<const void*>(f->r8));
+}
+void up_destroy_frame(gta6rt_guest_frame* f, void*) {
+    f->rax = up_destroy(reinterpret_cast<void**>(f->rcx), reinterpret_cast<const void*>(f->rdx));
+}
+void up_configure_frame(gta6rt_guest_frame* f, void*) {
+    f->rax = up_configure(reinterpret_cast<void**>(f->rcx), reinterpret_cast<const ffx::Header*>(f->rdx));
+}
+void up_query_frame(gta6rt_guest_frame* f, void*) {
+    f->rax = up_query(reinterpret_cast<void**>(f->rcx), reinterpret_cast<ffx::Header*>(f->rdx));
+}
+void up_dispatch_frame(gta6rt_guest_frame* f, void*) {
+    f->rax = up_dispatch(reinterpret_cast<void**>(f->rcx), reinterpret_cast<const ffx::Header*>(f->rdx));
+}
+#endif
+
 struct Export {
     const char* name;
     const void* fn;
+#if defined(__aarch64__)
+    const void* frame_fn;
+#endif
 };
 
 void patch_loader() {
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__)
     gta6rt_image* img = gta6rt_loader_package_find("amd_fidelityfx_loader_xbox.dll");
     if (!img) {
         std::fprintf(stderr, "[upscale] amd_fidelityfx_loader_xbox.dll is not loaded at device creation; the "
@@ -289,11 +311,19 @@ void patch_loader() {
         return;
     }
     static const Export exports[] = {
+#if defined(__aarch64__)
+        {"ffxCreateContext", reinterpret_cast<const void*>(&up_create), reinterpret_cast<const void*>(&up_create_frame)},
+        {"ffxDestroyContext", reinterpret_cast<const void*>(&up_destroy), reinterpret_cast<const void*>(&up_destroy_frame)},
+        {"ffxConfigure", reinterpret_cast<const void*>(&up_configure), reinterpret_cast<const void*>(&up_configure_frame)},
+        {"ffxQuery", reinterpret_cast<const void*>(&up_query), reinterpret_cast<const void*>(&up_query_frame)},
+        {"ffxDispatch", reinterpret_cast<const void*>(&up_dispatch), reinterpret_cast<const void*>(&up_dispatch_frame)},
+#else
         {"ffxCreateContext", reinterpret_cast<const void*>(&up_create)},
         {"ffxDestroyContext", reinterpret_cast<const void*>(&up_destroy)},
         {"ffxConfigure", reinterpret_cast<const void*>(&up_configure)},
         {"ffxQuery", reinterpret_cast<const void*>(&up_query)},
         {"ffxDispatch", reinterpret_cast<const void*>(&up_dispatch)},
+#endif
     };
     struct Found {
         std::uint32_t rva[5] = {};
@@ -315,8 +345,13 @@ void patch_loader() {
             continue;
         }
         gta6rt_thunk_desc td{};
+#if defined(__aarch64__)
+        td.kind = GTA6RT_THUNK_FRAME;
+        td.fn = exports[i].frame_fn;
+#else
         td.kind = GTA6RT_THUNK_NATIVE;
         td.fn = exports[i].fn;
+#endif
         char dbg[96];
         std::snprintf(dbg, sizeof dbg, "gta6rt-upscale!%s", exports[i].name);
         static std::array<std::string, 5> names;
@@ -342,7 +377,7 @@ void patch_loader() {
                          "upscaler (%s); the FSR4 DLL is not loaded\n",
                  patched, static_cast<unsigned long long>(info.base), mode_name(g_mode));
 #else
-    std::fprintf(stderr, "[upscale] arm64: the loader exports are not patched (no guest thunks); FSR4 runs\n");
+    std::fprintf(stderr, "[upscale] unsupported arch: loader exports are not patched; FSR4 runs\n");
 #endif
 }
 
