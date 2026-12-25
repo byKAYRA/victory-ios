@@ -1,15 +1,73 @@
+<p align="left">
+  <img src="ios/VictoryiOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="96" height="96" alt="Victory-iOS">
+</p>
+
 # Victory-iOS
 
-Experimental iOS / Apple Silicon port research & bring-up for running Xbox Series titles natively on iOS via Metal + ARM64.
+Experimental iOS (ARM64 / Metal) port and bring-up project targeting an Xbox Series title on iPhone 13 (Apple A15 Bionic, Apple8 GPU, 4 GB RAM, 16 KiB pages, iOS 27.2.1) with SideStore, GetMoreRam, LocalDevVPN, and built-in JIT.
 
-## Milestone 1 (Current)
-Builds an unsigned `.ipa` (`VictoryiOS-unsigned.ipa`) via GitHub Actions (`macos-15`) for sideloading with **SideStore** on **iPhone 13 (A15, iOS 27.2)**.
+This repository contains no copyrighted game files or translated shaders. All builds use `GameAssets=0`.
 
-What Milestone 1 verifies on real hardware:
-- `MTLDevice` capabilities (`Apple7` / `Apple8`, Mesh Shaders, `maxBufferLength`, `recommendedMaxWorkingSetSize`)
-- Unified Memory zero-copy `MTLBuffer` (`newBufferWithBytesNoCopy` + `StorageModeShared`)
-- `mach_vm_allocate` + `mach_vm_remap` physical page aliasing
-- iOS Jetsam memory footprint & available memory (`os_proc_available_memory`)
-- Live `CAMetalLayer` presentation from Rust
+## Steps Completed
 
-> **Note:** Milestone 1 is a hardware/runtime bring-up probe; it does not boot the game yet.
+1. Initial iOS bring-up and hardware probe
+   - Built an unsigned `.ipa` via GitHub Actions for SideStore sideloading.
+   - Verified Apple8 Metal capabilities (`bc=0`, `mesh=1`, unified memory), `mach_vm_allocate` / `mach_vm_remap` aliasing, memory footprint reporting, and live `CAMetalLayer` presentation.
+
+2. Memory host, PE inspection, and VFS foundation
+   - Added `victory-platform`, `victory-pe`, and `victory-hle-ios` (LZFSE VFS reader via `-lcompression`).
+   - Added `UIScene` lifecycle support for iOS 27.2 SDK and stripped restricted entitlements that prevented SideStore launch.
+   - Added sparse RPF9 TOC stubs (`.rpftoc`) and an on-demand LAN HTTP Range block cache (`lan_range`) so large archives do not need to reside fully on device.
+
+3. Engine port to iOS SDK
+   - Ported FEXCore, D3D12-on-Metal, and supporting runtime modules to build for `aarch64-apple-ios`.
+   - Replaced macOS-only APIs (`std::jthread`, `libproc`, macOS 26 Metal sparse/d24s8 paths, `displaySyncEnabled`, desktop CoreAudio) with iOS-compatible implementations and stubs.
+   - Added `MetalFX.framework`, `-lz`, and `__clear_cache` via `sys_icache_invalidate`.
+
+4. Built-in JIT integration
+   - Integrated `MadeiraJITHelper.appex` and `StikJIT.xcframework` with a dual-mapped RW/RX code buffer.
+   - Updated FEXCore Arm64 emitters, label binding, block linkers, and self-modifying writes to write through the RW alias.
+   - Added a pairing file reset and re-pick button in the app UI.
+   - Added unbuffered diagnostic logs (`boot_trace.log`, `engine.log`, `jit_helper.log`, `last_breath.log`).
+
+5. ARM64 ABI, COM thunks, SEH, and graphics bring-up
+   - Thunked GDK, XMem, audio, storage, DXGI, and D3D12 Xbox proxy COM vtables and guest callbacks for ARM64 execution.
+   - Added ARM64 SEH dispatch and exports (`RaiseException`, `RtlRaiseException`, `RtlCaptureStackBackTrace`).
+   - Added software BC1-BC7 decoding for A15 (`bc=0`), dual-source blend handling, lazy MSL loading, and source freeing after Metal compilation.
+   - Added RemoteIO audio output, aspect-fit presentation, auto-hide HUD, and a virtual touch gamepad.
+   - Added LAN Wi-Fi sync (`tools/lan_serve.py`) and offline shader manifest auto-detection.
+
+6. Virtual address space and RAM reductions
+   - Disabled FEXCore L2 lookup cache and capped L1 lookup cache to 2 MiB per thread on iOS.
+   - Kept JIT pools in low virtual address space (64 MiB + reserved slots) and turned off TSO for JIT stability.
+   - Enabled `prepare_on_bind` PSO deferral, lazy `PipelineState::Cold`, and trimmed refused PSO records.
+   - Disabled the artificial footprint cap self-exit and wired real Metal GPU memory reporting/release.
+   - Capped console descriptor heap guard padding (`LEONIDA_HEAP_GUARD_MB=4`) and GPU arena (`LEONIDA_ARENA_MB=96`).
+   - Lowered BC texture memory with `GTA6RT_METAL_BC_MIP_DROP=2`, `GTA6RT_METAL_TITLE_BACK_MB=48`, and `GTA6RT_METAL_REPLACED_RELEASE_S=2`.
+   - Switched `ConsoleHeap::mirror` and `made` to demand-zero `VirtualAlloc`, marked host-only `dstorage` and `silent_audio` workers as non-guest threads, wired `XMemVirtualAlloc(MEM_RESET)` to `MADV_FREE`, raised fence mirror polling to 150 ms on iOS, and set `MallocMediumZone=0` via `Info.plist`.
+
+7. Stall and deadlock fixes
+   - Removed the 38.9 s `VM_REGION_EXTENDED_INFO` walk stall in `vm.cpp` on iOS.
+   - Added FEX ARM64 `MONITORX/MWAITX` sleep with configurable minimum wait.
+   - Added `title_window_mutex`, `shadow_mutex`, and `ShadowPages::refresh` / `extend` phase tracking to `[stall]` diagnostics.
+   - Guarded `ShadowPages` `VirtualQuery` loops and skipped `ShadowPages` SRWLOCK when VEH is disabled on iOS (`!watch_`).
+
+## Current Status
+
+Latest tested commit: `bb062cf`.
+
+- Boots into `game state 2`, connects `iOS Touch Gamepad`, loads shaders (`5033` metallibs / `5221` translated shaders), syncs LAN files (`5925/5925`), passes `XUser`, opens `.ttpf` archives, loads `amd_fidelityfx_upscaler_xbox.dll`, and reaches Xbox `slot 76`.
+- Built-in JIT prepares cleanly (`CS_DEBUGGED` set) with no detach during initial boot.
+- `ShadowPages::extend` deadlock is resolved (`35` title windows, `0` stalls).
+- `title copies` sits around `49 MiB`, `DefaultMallocZone` around `359 MiB`.
+- Still reaches a black screen (`12` presents, `PS_BlitColour`, `3` pipelines created) and exits around `+13s` under iOS memory pressure (`footprint 2137-2141 MiB`, `gpu 753-774 MiB`, `wired 1606-1630 MiB`), largely due to eager `render targets` (`285 MiB`), `slot-133 GPU-written` (`157 MiB`), and `imported title pages` (`293 MiB`) allocations.
+
+## Build
+
+Unsigned `.ipa` packages are built via `.github/workflows/build-ipa.yml` on `macos-15-intel` with `GameAssets=0`.
+
+## License
+
+Licensed under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
+
+Third-party components under `engine/` retain their respective licenses as noted in their directories.
