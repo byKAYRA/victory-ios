@@ -860,6 +860,7 @@ gta6rt_status backend_init(const gta6rt_isa_config*) {
     FEXCore::Config::Set(FEXCore::Config::CONFIG_DISABLEL2CACHE, disable_l2 && !strcmp(disable_l2, "0") ? "0" : "1");
 #endif
     if (const char* mb = getenv("GTA6RT_FEX_MULTIBLOCK")) FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, mb);
+    if (const char* mi = getenv("GTA6RT_FEX_MAXINST")) FEXCore::Config::Set(FEXCore::Config::CONFIG_MAXINST, mi);
 
     static const uint8_t kCbRet[16] = {0x0F, 0x3E, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
                                        0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};

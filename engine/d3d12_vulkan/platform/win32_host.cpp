@@ -1115,7 +1115,11 @@ BOOL rthost_VirtualFree(LPVOID address, SIZE_T size, DWORD type) {
         }
         return ::munmap(address, length) == 0;
     }
+#ifdef MADV_FREE_REUSABLE
+    if (::madvise(address, size, MADV_FREE_REUSABLE) != 0) ::madvise(address, size, MADV_FREE);
+#else
     ::madvise(address, size, MADV_FREE);
+#endif
     return ::mprotect(address, size, PROT_NONE) == 0;
 }
 

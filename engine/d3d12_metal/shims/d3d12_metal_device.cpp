@@ -17748,7 +17748,11 @@ private:
             std::vector<std::uint8_t>& linear;
             ~ScratchTrim() {
                 if (!malloc_cut_on()) return;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+                constexpr std::size_t kKeep = 256u << 10;
+#else
                 constexpr std::size_t kKeep = 4u << 20;
+#endif
                 if (tiled.capacity() > kKeep) std::vector<std::uint8_t>().swap(tiled);
                 if (linear.capacity() > kKeep) std::vector<std::uint8_t>().swap(linear);
             }

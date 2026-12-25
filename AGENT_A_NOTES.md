@@ -427,3 +427,7 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
   4. **`slot 57` canlı tanı (`d3d12_xs_native_pso.h:254-284`):** İlk 24 `plan()` reddi için `PSO_DIAGNOSTIC` (`status`, `reason`, `block`, `stateA/B`, `code`, `rec`, `digests`) canlı `stderr`'e basılıyor.
   5. **`main.cpp:1573-1582` güvenli bayraklar:** `GTA6RT_UPSCALER="bilinear"`, `GTA6RT_METAL_TSHARP_SCAN="0"`, `GTA6RT_METAL_BINDLESS_WIDE="0"`, `LEONIDA_CONSOLE_VSHARP_MEMO="0"`, `GTA6RT_METAL_MEMORY_CENSUS="1"`, `GTA6RT_OS_HEAP_CENSUS="1"`, `GTA6RT_OS_HEAP_CENSUS_S="5"`, `LEONIDA_FSDRAW_POKE_CB="1"`.
 - **Sonraki paket (Build B/C, veri gelince):** `SLOT133_IMPORT=0` vs `TITLE_IN_PLACE=0` A/B testi, loglanan eksik `slot 57`/`67` hash'lerinin `D:\6\GTA6.Xbox.v1.0.2.1\shaders.rpf`'den seçici çevrilmesi (`spirv-as` + `spirv-cross` gerekir), ardından `movies.rpf` → `.rpftoc` LAN streaming.
+- **Ek sıfır-riskli iOS optimizasyon paketi (Ajan A):**
+  1. `engine/os/src/vm.cpp:663` & `engine/d3d12_vulkan/platform/win32_host.cpp:1118`: Darwin'de `MADV_FREE_REUSABLE` (`MADV_FREE` fallback'lı) — iOS `phys_footprint` hesabından anında düşer.
+  2. `engine/d3d12_metal/shims/d3d12_metal_device.cpp:17751`: iOS'ta `title_tiled_`/`title_linear_` `kKeep` tavanı `4 MiB → 256 KiB` (`~7.5 MiB` `DefaultMallocZone` tasarrufu).
+  3. `engine/isa/fexcore/fexcore_backend.cpp:863` & `engine/host/src/main.cpp:1604`: `GTA6RT_FEX_MAXINST` desteği + iOS'ta `GTA6RT_FEX_MULTIBLOCK="0"` (soğuk açılış JIT cache büyümesi ve derleme takılması azalır).

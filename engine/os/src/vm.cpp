@@ -660,7 +660,13 @@ gta6rt_status gta6rt_vm_reset(void* addr, size_t size) {
     if (!r) return GTA6RT_E_NOT_FOUND;
     uintptr_t a = round_up(r->base + lo * kPage, g_host_page);
     uintptr_t e = round_down(r->base + hi * kPage, g_host_page);
-    if (e > a) madvise((void*)a, e - a, MADV_FREE);
+    if (e > a) {
+#ifdef MADV_FREE_REUSABLE
+        if (madvise((void*)a, e - a, MADV_FREE_REUSABLE) != 0) madvise((void*)a, e - a, MADV_FREE);
+#else
+        madvise((void*)a, e - a, MADV_FREE);
+#endif
+    }
     return GTA6RT_OK;
 }
 
