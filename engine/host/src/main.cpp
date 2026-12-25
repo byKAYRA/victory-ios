@@ -1584,6 +1584,8 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     // debugserver while MadeiraJITHelper is attached, causing it to detach after 8 retries
     // and blocking subsequent JIT CodeBuffer allocations.
     ios_set_env("GTA6RT_FEX_TSO", "0");
+    // Cap iOS mwaitx sleep floor at 1 ms to prevent tight 200 us syscall spin from driving high CPU load.
+    ios_set_env("GTA6RT_ISA_MWAITX_MIN_US", "1000");
     ios_set_env("GTA6RT_SOURCE_ROOT", package_dir);
     if (const char* lan_url = getenv("GTA6RT_LAN_URL"); lan_url && *lan_url) {
         const std::string lan_cache = std::string(run_dir) + "/lan_cache";

@@ -500,7 +500,9 @@ public:
             Kind kind = Kind::zero;
             ++queries;
             if (VirtualQuery(reinterpret_cast<const void*>(at), &region, sizeof(region))) {
-                next = std::min(last_, reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize);
+                const std::uintptr_t region_end =
+                    reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize;
+                if (region_end > at) next = std::min(last_, region_end);
                 kind = classify(region);
             }
             std::size_t i1 = (next - first_) / kPage;
@@ -658,7 +660,9 @@ public:
             std::uintptr_t next = at + kPage;
             Kind kind = Kind::zero;
             if (VirtualQuery(reinterpret_cast<const void*>(at), &region, sizeof(region))) {
-                next = reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize;
+                const std::uintptr_t region_end =
+                    reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize;
+                if (region_end > at) next = region_end;
                 kind = classify(region);
             }
             const std::uintptr_t from = std::max(at, begin), to = std::min(next, end);
@@ -1142,9 +1146,11 @@ bool watch_shadow_writes() {
 struct ShadowPagesDeleter {
     void operator()(ShadowPages* pages) const {
         pages->reopen_all();
-        AcquireSRWLockExclusive(&g_shadow_pages_lock);
-        std::erase(shadow_pages_list(), pages);
-        ReleaseSRWLockExclusive(&g_shadow_pages_lock);
+        if (watch_shadow_writes()) {
+            AcquireSRWLockExclusive(&g_shadow_pages_lock);
+            std::erase(shadow_pages_list(), pages);
+            ReleaseSRWLockExclusive(&g_shadow_pages_lock);
+        }
         delete pages;
     }
 };
@@ -1989,6 +1995,7 @@ struct DeviceState {
         constexpr std::uintptr_t kPage = ShadowPages::kPage;
         const auto begin = reinterpret_cast<std::uintptr_t>(pages), end = begin + size;
         const std::uintptr_t first = begin & ~(kPage - 1), last = (end + kPage - 1) & ~(kPage - 1);
+        title_window_lock_phase.store("shadow:mutex", std::memory_order_relaxed);
         std::lock_guard lock(shadow_mutex);
         std::vector<std::size_t> hits;  // ascending
         std::uintptr_t lo = first, hi = last;
@@ -1999,24 +2006,34 @@ struct DeviceState {
                 hi = std::max(hi, shadows[i]->last());
             }
         if (hits.empty()) {
+            title_window_lock_phase.store("shadow:make_tracker", std::memory_order_relaxed);
             ShadowPagesPtr tracker = make_shadow_pages(pages, shadow, size);
+            title_window_lock_phase.store("shadow:refresh", std::memory_order_relaxed);
             tracker->refresh();
             shadows.push_back(std::move(tracker));
             return;
         }
         ShadowPages& keep = *shadows[hits.front()];
+        const bool watch = watch_shadow_writes();
         // The fault handler is kept out while the pages change hands: it finds them in `keep` from then on, with
         // what the others knew of them (the pages they made read-only stay so, now `keep`'s).
-        AcquireSRWLockExclusive(&g_shadow_pages_lock);
+        if (watch) {
+            title_window_lock_phase.store("shadow:g_lock", std::memory_order_relaxed);
+            AcquireSRWLockExclusive(&g_shadow_pages_lock);
+        }
+        title_window_lock_phase.store("shadow:extend", std::memory_order_relaxed);
         keep.extend(lo, hi);
         for (std::size_t k = 1; k < hits.size(); ++k) {
+            title_window_lock_phase.store("shadow:absorb", std::memory_order_relaxed);
             ShadowPages* other = shadows[hits[k]].get();
             keep.absorb(*other);
-            std::erase(shadow_pages_list(), other);
+            if (watch) std::erase(shadow_pages_list(), other);
         }
+        title_window_lock_phase.store("shadow:add_target", std::memory_order_relaxed);
         keep.add_target(begin, end, shadow);
-        ReleaseSRWLockExclusive(&g_shadow_pages_lock);
+        if (watch) ReleaseSRWLockExclusive(&g_shadow_pages_lock);
         for (std::size_t k = hits.size(); k-- > 1;) shadows.erase(shadows.begin() + std::ptrdiff_t(hits[k]));
+        title_window_lock_phase.store("shadow:fill", std::memory_order_relaxed);
         keep.fill(begin, end, shadow);
     }
     void remove_shadow(const std::uint8_t* mapped) {

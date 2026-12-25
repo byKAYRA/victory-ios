@@ -314,3 +314,15 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
   1. **`title_window_mutex` aşama izleme & non-blocking `report_arena` (`d3d12_metal_device.cpp` + `governor.cpp`):** `resolve_title_memory()` adımları (`TitleWindowLockScope`: `tid`, `phase`, `va`, `held_ms`) izleniyor; `[stall]` raporu `gta6rt_d3d12_metal_stall_info()` üzerinden kilit sahibini ve aşamasını `engine.log`/`last_breath.log`'a basıyor; `report_arena()` artık `try_to_lock` kullanıyor.
   2. **`LEONIDA_TITLE_FILL_ASYNC=0` izolasyonu (`main.cpp`):** `GTA6RT_METAL_BC_MIP_DROP=1` ve `GTA6RT_METAL_DEFER_STREAMED_TITLES=1` korunarak `LEONIDA_TITLE_FILL_ASYNC` kapatıldı.
   3. **`fex_mwaitx_thunk` güvenlik sınırı (`fexcore_backend.cpp`):** Tek syscall uyku adımı azami `1 ms` ile sınırlandı ve ilk `mwaitx` çağrı logu eklendi.
+
+#### `88b6ba7` Cihaz Testi (`presents 3 -> 46`, `add_shadow` Kilitlenmesi) & `ShadowPages` Düzeltmesi (Ajan B)
+- **`88b6ba7` cihaz testi sonucu (iPhone 13, 4 GB RAM):**
+  - `presents` **`3 → 46`** (`draws 44`, `92 executes`), `footprint` `1728–1733 MiB (%78)` / `headroom 614–620 MiB` ile 160 saniye boyunca sıfır Jetsam ile stabil kaldı.
+  - **`LEONIDA_TITLE_FILL_ASYNC` izolasyonu:** Asenkron fill kapalıyken bile kilitlenme devam etti; yeni `gta6rt_d3d12_metal_stall_info` çıktısı tam yeri yakaladı:
+    `title_window_mutex HELD (tid=1732499 held=132307 ms phase=resolve:make_window va=0x785afde600) shadow_mutex=busy title_texture_mutex=free`
+  - **Kök neden:** `make_title_window()` → `add_shadow()` içinde `shadow_mutex` tutulurken takılıyor (`ShadowPages::fill`/`refresh` içinde `VirtualQuery` `region_end <= at` sonsuz döngü riski + iOS'ta VEH kapalıyken gereksiz `g_shadow_pages_lock` alımı).
+  - **Yan etki:** Kilitlenme sonrası `mwaitx` `budget=200 us` altında `load` `40.3 → 555.0` seviyesine tırmandı.
+- **Uygulanan düzeltmeler (bu commit):**
+  1. **`add_shadow()` alt-aşama izleme & `g_shadow_pages_lock` koruması (`d3d12_metal_device.cpp`):** `title_window_lock_phase` artık `shadow:mutex`, `shadow:make_tracker`, `shadow:refresh`, `shadow:g_lock`, `shadow:extend`, `shadow:absorb`, `shadow:add_target`, `shadow:fill` aşamalarını bildiriyor; `watch_shadow_writes()` kapalıyken `g_shadow_pages_lock` alınmıyor.
+  2. **`ShadowPages::fill` & `ShadowPages::refresh` `VirtualQuery` sonsuz döngü koruması (`d3d12_metal_device.cpp`):** `region_end > at` kontrolü eklendi (geçersiz/sıfır `RegionSize` durumunda `at` en az `kPage` ilerler).
+  3. **`GTA6RT_ISA_MWAITX_MIN_US="1000"` (`main.cpp`):** iOS `mwaitx` minimum uyku adımı `200 us → 1000 us` (1 ms) yapıldı.
