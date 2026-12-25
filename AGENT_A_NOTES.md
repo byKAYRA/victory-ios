@@ -338,3 +338,8 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
   1. `main.cpp`: `LEONIDA_ARENA_MB` `64 → 128`.
   2. `crt_extra.cpp`: `wcstombs_s` implemente edildi.
   3. `d3d12_metal_device.cpp`: Davranış değiştirilmeden spacer'ın neden atlandığı/başarısız olduğu (`spacer_on`, `upward`, `gap`, `create_buffer`) loglandı.
+
+#### `98e9c46` Cihaz Testi (`refresh:shadows` Kilitlenmesi Yakalandı) (Ajan B)
+- **`98e9c46` cihaz testi sonucu:** `LEONIDA_ARENA_MB=128` (`in use 103 MiB`), `footprint 1749 MiB (%79)`, `headroom 598 MiB`. Bu koşuda `+12s` (`presents 2`) anında `ShadowMutexScope` tam kilidi yakaladı:
+  `shadow_mutex=busy (tid=1931951 held=60013 ms phase=refresh:shadows detail=0x4)` (`load 3.9` — CPU döngüsü değil, kilit beklemesi).
+- **Uygulanan düzeltme (bu commit):** `ShadowPages::refresh()` içine `refresh:lock`, `refresh:map`, `refresh:aliases`, `refresh:pins`, `refresh:watch`, `refresh:walk`, `refresh:unlock`, `refresh:jobs` alt-aşama izlemesi eklendi.

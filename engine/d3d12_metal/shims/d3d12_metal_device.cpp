@@ -392,7 +392,11 @@ public:
     // Brings every target up to date with the pages. Returns the bytes copied into them. With copy_aliased false, pages
     // xmem maps at another address too are left as they are this time (DeviceState::refresh_shadows throttles them).
     // With `sink`, the copies are handed to it (DeviceState::refresh_shadows runs them on leonida::CopyPool) instead.
-    std::size_t refresh(bool copy_aliased = true, std::vector<leonida::CopyPool::Task>* sink = nullptr) {
+    std::size_t refresh(bool copy_aliased = true, std::vector<leonida::CopyPool::Task>* sink = nullptr,
+                        std::atomic<const char*>* phase = nullptr) {
+        const auto set_phase = [&](const char* p) {
+            if (phase) phase->store(p, std::memory_order_release);
+        };
         copy_aliased_ = copy_aliased;
         jobs_.clear();
         zeroed_.clear();
@@ -406,10 +410,12 @@ public:
             return getenv_s(&length, value, sizeof(value), "LEONIDA_SHADOW_FULL_WALK") == 0 && length > 1 &&
                    value[0] != '0';
         }();
+        set_phase("refresh:lock");
         AcquireSRWLockExclusive(&lock_);
         // Pages whose mapping, commitment or protection changed since the last walk are queried again (kRequery); the
         // rest keep what is known of them. A tracker that never walked, or whose changes the journal no longer holds,
         // walks everything.
+        set_phase("refresh:map");
         std::uint64_t map_generation = leonida::title_memory_map::generation();
         bool full_walk = always_full_walk || map_generation_ == ~std::uint64_t(0);
         if (!full_walk && map_generation != map_generation_ &&
@@ -423,6 +429,7 @@ public:
         refresh_walked_all_ = full_walk;
         refresh_protects_ = 0;
         if (generation != alias_generation_) {
+            set_phase("refresh:aliases");
             alias_generation_ = generation;
             for (std::uint8_t& s : state_) s &= ~kAliased;
             leonida::title_page_aliases::for_each_in(first_, last_, [&](std::uintptr_t va) {
@@ -434,12 +441,14 @@ public:
             for (std::uint8_t& s : state_) s &= ~kPinned;
             pinned_ = false;
         }
+        set_phase("refresh:pins");
         leonida::kernel_writes::for_each_pin(first_, last_, [&](std::uintptr_t from, std::uintptr_t to) {
             for (std::uintptr_t p = from & ~(kPage - 1); p < to; p += kPage) state_[(p - first_) / kPage] |= kPinned;
             pinned_ = true;
         });
         // The write-watched pages written since the last asking are no longer clean: asked before the walk, so a write
         // after this is in the next asking.
+        set_phase("refresh:watch");
         const std::uint64_t watch_generation = leonida::title_write_watch::generation();
         if (watch_generation != watch_generation_) {
             watch_generation_ = watch_generation;
@@ -472,6 +481,7 @@ public:
                 });
             cool();  // a block it guards again leaves the runs at the next refresh
         }
+        set_phase("refresh:walk");
         for (std::uintptr_t at = first_; at < last_;) {
             const std::size_t i0 = (at - first_) / kPage;
             if (!cover_[i0]) {  // no copy reads it: left as the title set it
@@ -564,12 +574,14 @@ public:
         // Remember the generation from before the walk, so a change during the walk triggers another one.
         map_generation_ = map_generation;
         const DWORD protect_error = std::exchange(protect_error_, 0);
+        set_phase("refresh:unlock");
         ReleaseSRWLockExclusive(&lock_);
         if (protect_error)
             log_once("slot-133 shadow: VirtualProtect refused to watch the title's pages for writes, so they are "
                      "copied at every submission; error",
                      int(protect_error));
         // The copies run without the lock: a write that faults meanwhile is let through and copied next time.
+        set_phase("refresh:jobs");
         std::size_t copied = 0;
         for (const Job& job : jobs_)
             for_each_target(begin_ + job.offset, begin_ + job.offset + job.bytes,
@@ -2158,7 +2170,7 @@ struct DeviceState {
         std::uint64_t copied = 0;
         shadow_tasks.clear();
         for (const ShadowPagesPtr& s : shadows) {
-            copied += s->refresh(copy_aliased, &shadow_tasks);
+            copied += s->refresh(copy_aliased, &shadow_tasks, &shadow_lock_phase);
             shadow_queries += s->refresh_queries();
             shadow_protects += s->refresh_protects();
             shadow_walks += s->refresh_walked_all();
