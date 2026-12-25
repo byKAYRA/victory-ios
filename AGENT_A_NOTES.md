@@ -369,3 +369,20 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
 #### Uygulanan Düzeltme (Ajan A)
 - `engine/host/src/main.cpp`: `LEONIDA_HEAP_GUARD_MB="4"` (`64 MiB → 4 MiB` null-slot dolgusu/heap) ve `LEONIDA_ARENA_MB="96"` (`-32 MiB` wired GPU RAM, yine de `+28 MiB` net daha fazla kullanılabilir arena alanı: `42 + 9.12 + 4.4 + 20.55 ≈ 76 MiB`).
 - Sunucu yeniden başlatma sonrası `tools/lan_serve.py` (`--dir D:\6_ios_menu --raw-dir D:\6\GTA6.Xbox.v1.0.2.1 --port 8765`) yeniden ayağa kaldırıldı.
+
+#### `9e00f0d` Cihaz Testi (pid `24946`, `196 presents`, `t=78s`) & `BC_MIP_DROP=2` + `TITLE_BACK_MB=48`
+- **Doğrulanan sonuçlar:**
+  - `console descriptor heap 0x7ab6400000`: **`4096 KiB`** null guard (`65536 KiB` → `4096 KiB`), arena peak **`88 / 96 MiB`**, **`0` `arena refused`**!
+  - **`196 presents`** (`idle 0s`, sıfır stall, sıfır çökme, sıfır JIT kopma, sıfır `GET failed`).
+  - `GTA6RT_METAL_REPLACED_RELEASE_S=5` çalıştı: `68` replaced view serbest bırakıldı (`229.9 MiB`).
+  - `slot 76`, `amd_fidelityfx_upscaler_xbox.dll`, `5× CreateHeap`, `343` submission (`0` failed), `3201` Metal CB (`0` failed).
+- **Yeni Jetsam sınırı (`t=78s`, `gpu 918 MiB`, `footprint 2340 MiB`):**
+  - `render targets`: `131 → 319 MiB (95)` (`slot-133 GPU-written`: `51 → 191 MiB` image, `61 MiB` deferred; `rt-alias`: `placed 46 (130 MiB) over 128 MiB title memory`)
+  - `imported title pages`: `179 → 295 MiB (199)`
+  - `title copies`: `1 → 161 MiB (355)` (`made swizzled BC: 157, title 36 MiB, image 138 MiB` — iOS `bc=0` RGBA8 açılımı **3.8×**)
+  - `DefaultMallocZone`: `326 → 441 MiB / 494` (`+79 MiB` sıçrama `t=63..64s` `slot 76` sonrası)
+  - 4 governor reclaimer hâlâ `0 MiB` (`evictable 0`).
+  - Ekran hâlâ düz renk/fade (`pipelines created 2, compiled 2`, `draw rect-list 1.0`).
+- **Uygulanan düzeltme (Ajan A):**
+  - `engine/host/src/main.cpp`: `GTA6RT_METAL_BC_MIP_DROP` `1 → 2` ve `GTA6RT_METAL_TITLE_BACK_MB` `160 → 48` (~100–113 MiB GPU RAM tasarrufu + ~4× daha hızlı CPU BC decode; `t=78s` `slot 76`/RT tahsis sıçramasını sağ atlatmak için).
+- **Bir sonraki adım (gerekirse):** `t=78s` sonrasında da Jetsam vurursa `render targets` (`319 MiB`) / `imported title pages` (`295 MiB`) ve `console heap refresh` (`85.3 ms/sub`, `load 189`) incelenecek.
