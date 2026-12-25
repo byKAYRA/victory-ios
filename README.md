@@ -66,6 +66,19 @@ Latest tested commit: `90fbd9f` (previously `bb062cf`).
 
 Unsigned `.ipa` packages are built via `.github/workflows/build-ipa.yml` on `macos-15-intel` with `GameAssets=0`.
 
+## Acknowledgments
+
+This project builds on code, libraries, and design references from the following projects:
+
+- Leonida (`GPL-3.0-or-later`) - D3D12 translation layer, Xbox shims, and portable runtime components under `engine/d3d12_vulkan`, `engine/d3d12_metal`, `engine/portable`, and `engine/shims_gdk`.
+- VIctory and the `cool_fox` fork (`GPL-3.0-or-later`) - rect-list/format conversion logic ported in `engine/metal` and XMA audio behavior notes referenced in `engine/media`.
+- FEX-Emu (`MIT`) - x86-64 to ARM64 JIT core under `engine/third_party/fex`.
+- Madeira (`camhoc/Madeira`) and StikJIT - built-in iOS JIT helper integration (`MadeiraJITHelper`, `madeira-jit.js`, `StikJIT.xcframework`).
+- [omonkeyz/xbox-emulator](https://github.com/omonkeyz/xbox-emulator) (`LGPL-2.1-or-later`) - Rust `xma` decoder crate under `engine/xma/third_party/xma`, based on FFmpeg's `libavcodec/wmaprodec.c`.
+- Microsoft DirectX-Headers and xtaskqueue (`MIT`) - under `engine/third_party/DirectX-Headers` and `engine/shims_gdk/xtaskqueue`.
+- Khronos Vulkan-Headers (`Apache-2.0`) - under `engine/third_party/Vulkan-Headers`.
+- Xenia (`BSD-3-Clause`, reference only) - consulted for XMA context semantics in `engine/xma`.
+
 ## License
 
 Licensed under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
