@@ -1,8 +1,8 @@
-<p align="left">
-  <img src="ios/VictoryiOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="96" height="96" alt="Victory-iOS">
+<p align="center">
+  <img src="docs/app-icon.png" width="140" height="140" alt="Victory-iOS">
 </p>
 
-# Victory-iOS
+<h1 align="center">Victory-iOS</h1>
 
 Experimental iOS (ARM64 / Metal) port and bring-up project targeting an Xbox Series title on iPhone 13 (Apple A15 Bionic, Apple8 GPU, 4 GB RAM, 16 KiB pages, iOS 27.2.1) with SideStore, GetMoreRam, LocalDevVPN, and built-in JIT.
 
@@ -54,7 +54,7 @@ This repository contains no copyrighted game files or translated shaders. All bu
 
 ## Current Status
 
-Latest tested commit: `bb062cf`.
+Latest tested commit: `90fbd9f` (previously `bb062cf`).
 
 - Boots into `game state 2`, connects `iOS Touch Gamepad`, loads shaders (`5033` metallibs / `5221` translated shaders), syncs LAN files (`5925/5925`), passes `XUser`, opens `.ttpf` archives, loads `amd_fidelityfx_upscaler_xbox.dll`, and reaches Xbox `slot 76`.
 - Built-in JIT prepares cleanly (`CS_DEBUGGED` set) with no detach during initial boot.
