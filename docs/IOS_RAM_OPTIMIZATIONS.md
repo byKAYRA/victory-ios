@@ -73,6 +73,8 @@
 | 13 | `VM_PURGABLE_VOLATILE` (`mach_vm_purgable_control`) | 🔴 Yüksek / Sert | Yeniden üretilebilir scratch/cache | `30–150 MiB` anlık düşüş | **Deneysel** |
 | 14 | Özel allocator (`rpmalloc` / `mimalloc`) | 🔴 Yüksek / Sert | `DefaultMallocZone` (`1.29M` blok) | `30–80 MiB` | **Madde 1–3 yetersiz kalırsa** |
 | 15 | `increased-memory-limit` tavan notu (bilgilendirme) | ⚪ Tavan | Entitlement üst sınırı | `0 MiB` (zaten aktif) | **Uygulanmış (`avail_mb=2284`)** |
+| 16 | Oyun içi `settings block`: `768×432` render ölçeği (`silvex`) | 🟡 Orta | Ekran boyutlu `render targets` (`151 MiB`) | `~2.8×` piksel düşüşü (menü sonrası RT) | **Referans (Bölüm 8.2)** |
+| 17 | `MTLBinaryArchive` devre dışı bırakma + utility log kuyruğu (`silvex`) | 🟢 Düşük | Pipeline kuyruğu / `submit_lock` takılmaları | RAM nötr; stall koruması | **Referans (Bölüm 8.3–8.4)** |
 
 ---
 
@@ -325,7 +327,36 @@
 
 ---
 
-## 8. Önerilen Uygulama Sırası
+## 8. Dış Referans Bulguları: `zidhuship/silvex` (`sahib453/WinMac`)
+
+> **Uyumluluk Notu:** `zidhuship/silvex` doğrudan iOS'ta **çalışmaz**. Motoru `sahib453/WinMac` + **Wine (CrossOver 26.3.0)** + **Rosetta** + **Apple `D3DMetal.framework` (GPTK)** tabanlıdır (`NOTICE`, macOS 26.4+ gerektirir) ve özel `flow` frame generation yöntemi `apple10` (M5+) GPU ister. Ancak aynı Xbox Series oyunu üzerinde ölçülmüş aşağıdaki teknik bulgular ve yamalar `victory-ios` için doğrudan referans değerindedir.
+
+### 8.1 `docs/performance.md` — Nelerin İşe Yaramadığının Kanıtı
+
+- **Kanıt:** MacBook Air M5 (16 GB) üzerinde yapılan testlerde şu yöntemlerin `~11 GB` dünya belleğini **düşürmediği** raporlandı: daha küçük doku/buffer heap'leri, boşta bellek iadesi, en büyük mip seviyesini atma ve oyun içi arka plan thread'lerini geciktirme (toplam belleğin yaklaşık yarısı konsolun beklediği sabit bellek).
+  - **iOS farkı:** Bizdeki `GTA6RT_METAL_BC_MIP_DROP=2` iOS'ta hâlâ anlamlıdır; çünkü A15 `bc=0` olduğu için yazılım BC decode dokuları `RGBA8`'e (`4–8×` daha büyük) şişirir.
+- **Açılış bellek sınırı:** Oyun, render çözünürlüğü kendi ayırdığı bütçeyi aşarsa açılışta **kendini durduruyor** (ölçülen üst sınır: `~1280×720`, Ultra suda `1184×672`).
+
+### 8.2 `Silvex/Profiles.swift` & `performance.patch` — `768×432` Render Ölçeği ve Pacing
+
+- **Açıklama:** `Low Memory` profili, oyun içi `settings block` (`crates/winmac-game/src/hooks.rs`) üzerinden render çözünürlüğünü **`768×432`** (çıktı `720p`, `RAYS=0`, istenirse motion blur / vignette / heat haze kapalı, düşük trafik/kalabalık/görüş mesafesi) değerine indiriyor.
+- **Beklenen Kazanç:** `1280×720 → 768×432` geçişi ekran boyutlu render target'larda **~`2.8×` piksel düşüşü** sağlar (iOS `render targets: 151 MiB` kaleminde menü sonrası işe yarayabilir). `performance.patch` içindeki `presentDrawable:afterMinimumDuration:` (kilit altında `sleep` yapmadan 30/40 Hz pacing) ise menü/oyun ekranına ulaşıldığında A15 ısınmasını dizginlemek için temiz bir kalıptır.
+- **Sıkıntılar / Riskler:** Oyun içi ayar bloğu ofsetleri sürüme bağlıdır; `victory-ios`'taki `game_scarlett_master.exe` üzerinde doğrulanmadan yazılmamalıdır. Ayrıca Silvex'in kendisi bile şehirde `Low Memory` ile `10.4 GiB` (vs `10.3–11.2 GiB`) gördüğünü raporluyor — yani toplam RAM'den çok **GPU yükü ve RT bandını** rahatlatır.
+
+### 8.3 `metal-cache.patch` — `MTLBinaryArchive` Kilit Uyarısı
+
+- **Açıklama:** Bazı Apple GPU'larda mesh `MTLBinaryArchive` araması archive kilidini tutup tüm pipeline kuyruğunu durdurabiliyor; Silvex varsayılan olarak binary archive'ı kapatıp (`SILVEX_BINARY_ARCHIVE!=1`) yalnızca diskteki IR önbelleğini kullanıyor.
+- **iOS Karşılığı:** `victory-ios`'ta `GTA6RT_METAL_ARCHIVE_DIR` ve `GTA6RT_METAL_ARCHIVE_CLOSE_S=15` açık. Eğer ileride pipeline kuyruğu takılması / deadlock gözlemlenirse binary archive aramasını kapatıp yalnızca `.metallib` / IR disk cache'iyle çalışmak denenebilir.
+- **Risk:** Düşük (sadece soğuk açılışta yeniden derleme süresini uzatabilir).
+
+### 8.4 `shader-progress.patch` & `NOTICE` — Yardımcı Log Kuyruğu ve Üst Kaynaklar
+
+- **Ayrı log kuyruğu (`shader-progress.patch`):** `submit_lock` tutan present thread'i üzerinde senkron `fprintf`/`fflush` yapmak yerine ayrı bir `QOS_CLASS_UTILITY` serial `dispatch_queue` üzerinden yazmak (kuyrukta `>=8` satır bekliyorsa düşürmek) takılma riskini önler.
+- **Üst kaynak referansı (`NOTICE`):** Oyun tarafı yamalar için `sahib453/WinMac` (PR `350, 375, 472, 508, 546, 584, 586, 590, 597, 598, 599, 600, 606, 608, 613, 616–619, 634, 635`) ve `autoclave73` (issue `468`, su dokusu) takip edilebilir.
+
+---
+
+## 9. Önerilen Uygulama Sırası
 
 1. **Faz 1 — Hızlı & Güvenli (Build D):**
    - `Info.plist`: `MallocSpaceEfficient=1`, `MallocLargeCache=0` (Bölüm 4.1).
