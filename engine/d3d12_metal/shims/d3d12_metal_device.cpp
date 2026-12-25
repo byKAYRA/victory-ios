@@ -2487,9 +2487,28 @@ struct DeviceState {
                 return false;
             }
             // Spacers count in Metal's allocated size, which the governor and DXGI's budget read: 2 GiB in all.
-            if (!spacer_on || !upward || external_spacer_bytes >= (2ull << 30)) continue;
+            if (!spacer_on || !upward || external_spacer_bytes >= (2ull << 30)) {
+                if (attempt == 0 || attempt == 46)
+                    std::fprintf(stderr,
+                                 "[rt] d3d12-metal: spacer skipped (attempt=%d spacer_on=%d upward=%d "
+                                 "spacer_bytes=%llu gpu=0x%llx arena=0x%llx)\n",
+                                 attempt, spacer_on ? 1 : 0, upward ? 1 : 0,
+                                 static_cast<unsigned long long>(external_spacer_bytes),
+                                 static_cast<unsigned long long>(b.buffer->host_gpu_address()),
+                                 static_cast<unsigned long long>(arena.address));
+                continue;
+            }
             const std::uint64_t gap = free_gap_from(b.shader_va, b.capacity + (256ull << 20));
-            if (!gap || gap <= b.shader_va + b.capacity) continue;
+            if (!gap || gap <= b.shader_va + b.capacity) {
+                if (attempt == 0 || attempt == 46)
+                    std::fprintf(stderr,
+                                 "[rt] d3d12-metal: spacer skipped (attempt=%d gap=0x%llx shader_va=0x%llx "
+                                 "cap=%llu)\n",
+                                 attempt, static_cast<unsigned long long>(gap),
+                                 static_cast<unsigned long long>(b.shader_va),
+                                 static_cast<unsigned long long>(b.capacity));
+                continue;
+            }
             const std::uint64_t limit = std::min<std::uint64_t>((2ull << 30) - external_spacer_bytes, 512ull << 20);
             const std::uint64_t shift = std::min(limit, (gap - b.shader_va - b.capacity + (64ull << 20) + 0xffff) & ~0xffffull);
             // GPU VA only where the OS has placement-sparse buffers (no memory, nothing in Metal's allocated size);
@@ -2514,6 +2533,12 @@ struct DeviceState {
                 ++external_spacers;
                 external_spacer_bytes += shift;
                 external_set_aside.push_back(std::move(spacer));
+            } else if (attempt == 0 || attempt == 46) {
+                std::fprintf(stderr,
+                             "[rt] d3d12-metal: spacer create_buffer failed (attempt=%d va_only_size=%llu "
+                             "private_shift=%llu)\n",
+                             attempt, static_cast<unsigned long long>(vd.size),
+                             static_cast<unsigned long long>(shift));
             }
         }
         b.mapped = static_cast<std::uint8_t*>(b.buffer->cpu_pointer());

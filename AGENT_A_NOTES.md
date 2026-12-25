@@ -330,3 +330,11 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
 #### `9cda50b` Cihaz Testi (`shadow_mutex` Asıl Tutanın İzlenmesi) (Ajan B)
 - **`9cda50b` cihaz testi sonucu:** İlk `[stall]` anında (`+6s`) `title_window_mutex free` iken **`shadow_mutex=busy`** idi; 11 sn sonra `make_title_window()` (`tid=1767903`) sadece `phase=shadow:mutex` üzerinde beklerken takıldı. Yani asıl kilidi tutan `refresh_shadows()`, slot-133 `add_shadow()`, veya `remove_shadow()`.
 - **Uygulanan düzeltme (bu commit):** `ShadowMutexScope` ile `shadow_mutex`'in tüm tutucuları (`refresh:shadows`, `refresh:copy_pool`, `add:*`, `remove:*`) `tid`, `held_ms`, `phase`, `detail` olarak `gta6rt_d3d12_metal_stall_info()` çıktısına eklendi.
+
+#### `a57ad41` Cihaz Testi (`shadow_mutex` Çözüldü, `250 presents`, FSR Arena Taşması) (Ajan B)
+- **`a57ad41` cihaz testi sonucu:** `shadow_mutex` kilitlenmesi tamamen kalktı; oyun `+32s` ve **`250 presents`** (`494 submissions`, `d3d12 direct` 886 cb) seviyesine ilerledi.
+- **Yeni engel (`+32s`, FSR başlatma):** `amd_fidelityfx_upscaler_xbox.dll` `20.552 KiB` buffer isterken `LEONIDA_ARENA_MB=64` doldu; arena dışı blok ayırmada `spacers 0` ile 48 deneme çakıştı (`GPU address arena full and no block outside it`), ardından `wcstombs_s` (unimplemented -> `EINVAL`) ve `+0x1d07` noktasında yakalanmayan C++ `int` istisnası (`0xe06d7363`) ile `SIGABRT` oluştu.
+- **Uygulanan düzeltmeler (bu commit):**
+  1. `main.cpp`: `LEONIDA_ARENA_MB` `64 → 128`.
+  2. `crt_extra.cpp`: `wcstombs_s` implemente edildi.
+  3. `d3d12_metal_device.cpp`: Davranış değiştirilmeden spacer'ın neden atlandığı/başarısız olduğu (`spacer_on`, `upward`, `gap`, `create_buffer`) loglandı.

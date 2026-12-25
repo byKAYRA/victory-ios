@@ -360,6 +360,37 @@ size_t WINAPI w_wcstombs(char* dst, const char16_t* src, size_t n) {
     }
 }
 
+int32_t WINAPI w_wcstombs_s(size_t* pReturnValue, char* mbstr, size_t sizeInBytes, const char16_t* wcstr, size_t count) {
+    if (pReturnValue) *pReturnValue = 0;
+    if (!wcstr || (!mbstr && sizeInBytes > 0) || (mbstr && sizeInBytes == 0)) {
+        if (mbstr && sizeInBytes > 0) mbstr[0] = 0;
+        errno = EINVAL;
+        return EINVAL;
+    }
+    const bool truncate = (count == static_cast<size_t>(-1));
+    size_t len = 0;
+    while (wcstr[len] && (truncate || len < count)) ++len;
+    const size_t needed = len + 1;
+    if (!mbstr) {
+        if (pReturnValue) *pReturnValue = needed;
+        return 0;
+    }
+    if (needed > sizeInBytes && !truncate) {
+        mbstr[0] = 0;
+        errno = ERANGE;
+        return ERANGE;
+    }
+    const size_t to_copy = std::min(len, sizeInBytes - 1);
+    for (size_t i = 0; i < to_copy; ++i) {
+        const char16_t c = wcstr[i];
+        mbstr[i] = (c <= 0xff) ? static_cast<char>(c) : '?';
+    }
+    mbstr[to_copy] = 0;
+    if (pReturnValue) *pReturnValue = to_copy + 1;
+    if (needed > sizeInBytes) return 80;  // STRUNCATE
+    return 0;
+}
+
 int32_t WINAPI w_atol(const char* s) { return static_cast<int32_t>(std::strtol(s, nullptr, 10)); }
 
 double WINAPI w_frexp(double x, int* e) { return std::frexp(x, e); }
@@ -772,7 +803,7 @@ SHIM_TABLE(crt_extra,
     SHIM("ucrtbase.dll", "_Gettnames", w_Gettnames), SHIM("ucrtbase.dll", "_W_Gettnames", w_W_Gettnames),
     SHIM("ucrtbase.dll", "_Strftime", w_Strftime), SHIM("ucrtbase.dll", "_Wcsftime", w_Wcsftime),
     SHIM("ucrtbase.dll", "_wcsdup", w_wcsdup), CX(wcscpy_s), CX(wcsnlen), SHIM("ucrtbase.dll", "__strncnt", w_strncnt),
-    CX(wcstok_s), SHIM("ucrtbase.dll", "_wtoi", w_wtoi), CX(wcstoull), CX(wcstombs), CX(atol), CX(frexp), CX(ldexp),
+    CX(wcstok_s), SHIM("ucrtbase.dll", "_wtoi", w_wtoi), CX(wcstoull), CX(wcstombs), CX(wcstombs_s), CX(atol), CX(frexp), CX(ldexp),
     CX(rand_s), CX(strerror), SHIM("ucrtbase.dll", "_putenv_s", w_putenv_s),
     SHIM("ucrtbase.dll", "_set_new_handler", w_set_new_handler), SHIM("ucrtbase.dll", "_callnewh", w_callnewh),
     SHIM("ucrtbase.dll", "_beginthreadex", w_beginthreadex), SHIM("ucrtbase.dll", "_endthreadex", w_endthreadex),

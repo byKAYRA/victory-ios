@@ -1545,7 +1545,7 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     std::string archive_dir = std::string(run_dir) + "/pipeline-archive";
     ios_set_env("LEONIDA_CONSOLE_PROFILE", "series-s");
     ios_set_env("LEONIDA_TITLE_MEMORY_MB", "1024");
-    ios_set_env("LEONIDA_ARENA_MB", "64");
+    ios_set_env("LEONIDA_ARENA_MB", "128");
     ios_set_env("LEONIDA_XMEM_CONTIG_SLACK_MB", "16");
     ios_set_env("GTA6RT_GPU", "metal");
     ios_set_env("GTA6RT_METAL_PREPARE_ON_BIND", "1");
