@@ -253,6 +253,10 @@ gta6rt_status gta6rt_isa_reexec_for_cpuid(char** argv);
  * behind fence slot 12) calls this after the store; the emulated MWAITX then returns at once instead of at its next
  * poll step. addr must be 8-byte aligned; no-op otherwise. Safe on any thread, both backends. */
 void gta6rt_isa_monitor_wake(const void* addr);
+/* Optional diagnostic/recovery hook invoked when emulated MWAITX hits a hot timeout streak on addr. */
+typedef void (*gta6rt_isa_wait_timeout_fn)(uint64_t addr, uint64_t val, uint64_t streak);
+void gta6rt_isa_set_wait_timeout_hook(gta6rt_isa_wait_timeout_fn fn);
+void gta6rt_isa_notify_wait_timeout(uint64_t addr, uint64_t val, uint64_t streak);
 /* Logs the vpsrlvq/vpsllvq run-time check counters (no-op unless GTA6RT_ISA_VSHIFT_CHECK=1 was set at fixup). */
 void gta6rt_isa_vshift_check_report(void);
 

@@ -814,12 +814,14 @@ void fex_mwaitx_thunk(gta6rt_guest_frame* f, void*) {
         t = fex_now_ns();
     }
     g_fex_timeouts.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t val = m.snap[(m.word - m.line) / 8];
     const uint64_t prev_w = g_fex_last_to_word.exchange(m.word, std::memory_order_relaxed);
-    g_fex_last_to_val.store(m.snap[(m.word - m.line) / 8], std::memory_order_relaxed);
-    if (prev_w == m.word)
-        g_fex_last_to_streak.fetch_add(1, std::memory_order_relaxed);
-    else
-        g_fex_last_to_streak.store(1, std::memory_order_relaxed);
+    g_fex_last_to_val.store(val, std::memory_order_relaxed);
+    const uint64_t streak = (prev_w == m.word)
+        ? (g_fex_last_to_streak.fetch_add(1, std::memory_order_relaxed) + 1)
+        : (g_fex_last_to_streak.store(1, std::memory_order_relaxed), 1);
+    if (streak == 10 || (streak % 1000) == 0)
+        gta6rt_isa_notify_wait_timeout(m.word, val, streak);
 }
 
 uint64_t fex_zen_wait_entry(ZenWaitKind kind) {

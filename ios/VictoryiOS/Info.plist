@@ -26,6 +26,10 @@
 	<dict>
 		<key>MallocMediumZone</key>
 		<string>0</string>
+		<key>MallocSpaceEfficient</key>
+		<string>1</string>
+		<key>MallocLargeCache</key>
+		<string>0</string>
 	</dict>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>

@@ -488,7 +488,15 @@ void pool_wait_main(PoolWait* w) {
         if (result == WAIT_TIMEOUT && timeout == std::chrono::steady_clock::time_point::max()) continue;
         w->in_callback = true;
         lock.unlock();
+        static std::atomic<int> cb_logs{0};
+        const int cb_n = cb_logs.fetch_add(1, std::memory_order_relaxed);
+        if (cb_n < 4)
+            std::fprintf(stderr, "[rt] win32_host: pool_wait callback #%d start (result=%lu, gen=%llu)\n",
+                         cb_n + 1, static_cast<unsigned long>(result),
+                         static_cast<unsigned long long>(generation));
         w->callback(nullptr, w->context, reinterpret_cast<PTP_WAIT>(w), result == WAIT_OBJECT_0 ? WAIT_OBJECT_0 : WAIT_TIMEOUT);
+        if (cb_n < 4)
+            std::fprintf(stderr, "[rt] win32_host: pool_wait callback #%d end\n", cb_n + 1);
         lock.lock();
         w->in_callback = false;
         w->cv.notify_all();

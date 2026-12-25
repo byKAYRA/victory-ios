@@ -2326,11 +2326,21 @@ public:
             for (const GraphicsCommandList* list : graphics)
                 for (const auto& [table, descriptors] : list->tables())
                     tables[table] = std::max(tables[table], descriptors);
-            // LOCAL DIAGNOSTIC (fsdraw): poke experiment, LEONIDA_FSDRAW_POKE_CB=1 (parity with d3d12_vulkan).
+            // LOCAL DIAGNOSTIC (fsdraw): poke experiment, LEONIDA_FSDRAW_POKE_CB=1.
+            // On Metal, note_table() is unused so `table` is already the title's console heap VA when mapped.
             if (leonida::fsdraw::poke_enabled()) {
+                static std::atomic<std::uint64_t> scanned{0};
                 for (const auto& [table, descriptors] : tables) {
                     const std::uint64_t origin = leonida::fsdraw::table_origin(table);
-                    if (origin != table)
+                    std::uint64_t lo = 0, hi = 0;
+                    const bool mapped =
+                        leonida::title_va_aliases().title_memory(origin, lo, hi) && (hi - origin >= 32);
+                    const std::uint64_t n = ++scanned;
+                    if (n <= 8)
+                        std::fprintf(stderr, "[rt] fsdraw: poke-scan #%llu table=0x%llx origin=0x%llx desc=%u mapped=%d\n",
+                                     static_cast<unsigned long long>(n), static_cast<unsigned long long>(table),
+                                     static_cast<unsigned long long>(origin), descriptors, mapped ? 1 : 0);
+                    if (mapped)
                         leonida::fsdraw::poke_cb(
                             reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(origin)));
                 }

@@ -224,12 +224,31 @@ inline bool poke_enabled() {
 
 inline void poke_cb(const std::uint8_t* table_cpu) {
     if (!table_cpu || !poke_enabled()) return;
+    static std::atomic<std::uint64_t> skips{0};
     std::uint32_t w[4];
     std::memcpy(w, table_cpu, sizeof w);
-    if (!(w[0] | w[1] | w[2] | w[3]) || (w[3] >> 30) || w[2] < 48) return;
+    if (!(w[0] | w[1] | w[2] | w[3])) return;
+    if ((w[3] >> 30) || w[2] < 48) {
+        if (skips.fetch_add(1, std::memory_order_relaxed) < 4)
+            std::fprintf(stderr, "[rt] fsdraw: POKE skip slot0 [%08x %08x %08x %08x] (type=%u bytes=%u)\n",
+                         w[0], w[1], w[2], w[3], w[3] >> 30, w[2]);
+        return;
+    }
     const std::uint64_t base = std::uint64_t(w[0]) | (std::uint64_t(w[1] & 0xFFFFu) << 32);
     std::uint64_t location = 0;
-    if (!cbv_origin(base, location) || !location) return;
+    if (!cbv_origin(base, location) || !location) {
+        if (skips.fetch_add(1, std::memory_order_relaxed) < 4)
+            std::fprintf(stderr, "[rt] fsdraw: POKE skip V# base 0x%llx bytes=%u (no cbv_origin)\n",
+                         static_cast<unsigned long long>(base), w[2]);
+        return;
+    }
+    std::uint64_t lo = 0, hi = 0;
+    if (!title_va_aliases().title_memory(location, lo, hi) || hi - location < 48) {
+        if (skips.fetch_add(1, std::memory_order_relaxed) < 4)
+            std::fprintf(stderr, "[rt] fsdraw: POKE skip CB location 0x%llx (unmapped title memory)\n",
+                         static_cast<unsigned long long>(location));
+        return;
+    }
     const float colour[4] = {1.0f, 0.5f, 0.25f, 1.0f};
     std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(location + 32)), colour, sizeof colour);
     static std::atomic<std::uint64_t> poked{0};

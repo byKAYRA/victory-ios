@@ -798,10 +798,21 @@ void gta6rt_isa_vshift_check_report(void) {
     if (vshift_check_enabled()) vshift_check_log(true);
 }
 
+static std::atomic<gta6rt_isa_wait_timeout_fn> g_wait_timeout_hook{nullptr};
+
 void gta6rt_isa_monitor_wake(const void* addr) {
     if (!addr || (reinterpret_cast<uintptr_t>(addr) & 7)) return;
     if (__builtin_available(macOS 14.4, iOS 17.4, *))
         os_sync_wake_by_address_all(const_cast<void*>(addr), 8, OS_SYNC_WAKE_BY_ADDRESS_NONE);
+}
+
+void gta6rt_isa_set_wait_timeout_hook(gta6rt_isa_wait_timeout_fn fn) {
+    g_wait_timeout_hook.store(fn, std::memory_order_release);
+}
+
+void gta6rt_isa_notify_wait_timeout(uint64_t addr, uint64_t val, uint64_t streak) {
+    if (gta6rt_isa_wait_timeout_fn fn = g_wait_timeout_hook.load(std::memory_order_acquire))
+        fn(addr, val, streak);
 }
 
 gta6rt_status gta6rt_isa_patch_cpuid_site(gta6rt_gva site) {

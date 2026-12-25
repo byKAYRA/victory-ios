@@ -1582,6 +1582,7 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     // Keep slot-133 host-buffer import on (default): disabling it forced the 174 MiB buffer onto the shadow path,
     // which exceeded the 96 MiB GPU arena and exhausted free shader-VA slots (E_OUTOFMEMORY -> game breakpoint 0x1419f4f58).
     ios_set_env("LEONIDA_FSDRAW_POKE_CB", "1");
+    ios_set_env("LEONIDA_LOCAL_DIAGNOSTICS", "1");
     // Defer slot-70 streamed title textures, drop 2 top mips on >=256x256 software-decoded BC textures (~16x RAM vs full RGBA8),
     // and cap title-texture backing at 48 MiB on 4 GiB iOS to survive slot-76/render-target creation spike past t=78s.
     ios_set_env("GTA6RT_METAL_DEFER_STREAMED_TITLES", "1");

@@ -1342,13 +1342,55 @@ void wait_for_fence_progress(FenceMirror* mirror) {
 }
 
 // Every 10 s: how many fence mirrors are live and how often their thread-pool waits ran (on a completion event or on
-// the 10 ms timeout). Each run is a wake of Wine's wait-queue thread and a callback on a pool worker.
+// the periodic timeout). Each run is a wake of the wait thread and a callback on a pool worker.
 std::atomic<std::uint64_t> g_mirrors_live{0}, g_mirror_signals{0}, g_mirror_timeouts{0};
-std::atomic<ULONGLONG> g_mirror_report{0};
+std::atomic<std::uint64_t> g_mirror_tp_calls{0}, g_mirror_last_val{0};
+std::atomic<ULONGLONG> g_mirror_report{0}, g_mirror_last_ms{0};
+std::atomic<DWORD> g_mirror_last_res{0};
+SRWLOCK g_mirror_list_lock = SRWLOCK_INIT;
+std::vector<FenceMirror*> g_mirror_list;
+
+void poll_fence_mirror_hook(std::uint64_t addr, std::uint64_t val, std::uint64_t streak) {
+    AcquireSRWLockShared(&g_mirror_list_lock);
+    FenceMirror* hit = nullptr;
+    for (FenceMirror* m : g_mirror_list) {
+        if (reinterpret_cast<std::uint64_t>(&m->completed) == addr) {
+            hit = m;
+            break;
+        }
+    }
+    if (hit) {
+        const std::uint64_t cached = hit->completed;
+        const std::uint64_t real = hit->fence->GetCompletedValue();
+        const bool log = (streak == 10 || streak == 1000 || streak == 5000 || streak % 10000 == 0 || real != cached);
+        if (log) {
+            std::fprintf(stderr,
+                         "[rt] d3d12_xs: fence slot 12 hot-poll addr=0x%llx wait_val=0x%llx cached=0x%llx real=0x%llx "
+                         "streak=%llu tp_calls=%llu tp_last_ms=%llu tp_last_res=%lu tp_last_val=0x%llx now_ms=%llu\n",
+                         static_cast<unsigned long long>(addr), static_cast<unsigned long long>(val),
+                         static_cast<unsigned long long>(cached), static_cast<unsigned long long>(real),
+                         static_cast<unsigned long long>(streak),
+                         static_cast<unsigned long long>(g_mirror_tp_calls.load(std::memory_order_relaxed)),
+                         static_cast<unsigned long long>(g_mirror_last_ms.load(std::memory_order_relaxed)),
+                         static_cast<unsigned long>(g_mirror_last_res.load(std::memory_order_relaxed)),
+                         static_cast<unsigned long long>(g_mirror_last_val.load(std::memory_order_relaxed)),
+                         static_cast<unsigned long long>(GetTickCount64()));
+        }
+        if (real != cached) refresh_mirror(hit);
+    }
+    ReleaseSRWLockShared(&g_mirror_list_lock);
+}
 
 void note_mirror_run(TP_WAIT_RESULT result) {
+    const std::uint64_t calls = g_mirror_tp_calls.fetch_add(1, std::memory_order_relaxed) + 1;
     (result == WAIT_OBJECT_0 ? g_mirror_signals : g_mirror_timeouts).fetch_add(1, std::memory_order_relaxed);
     const ULONGLONG now = GetTickCount64();
+    g_mirror_last_ms.store(now, std::memory_order_relaxed);
+    g_mirror_last_res.store(static_cast<DWORD>(result), std::memory_order_relaxed);
+    if (calls <= 4)
+        std::fprintf(stderr, "[rt] d3d12_xs: fence slot 12 callback #%llu result=%lu now_ms=%llu\n",
+                     static_cast<unsigned long long>(calls), static_cast<unsigned long>(result),
+                     static_cast<unsigned long long>(now));
     ULONGLONG last = g_mirror_report.load(std::memory_order_relaxed);
     if (!last) {
         g_mirror_report.compare_exchange_strong(last, now, std::memory_order_relaxed);
@@ -1356,17 +1398,24 @@ void note_mirror_run(TP_WAIT_RESULT result) {
     }
     if (now - last < 10000 || !g_mirror_report.compare_exchange_strong(last, now, std::memory_order_relaxed)) return;
     std::fprintf(stderr, "[rt] d3d12_xs: fence slot 12 mirrors: %llu live; in %.0f s %llu waits ended on an event, "
-                         "%llu on the 10 ms timeout\n",
+                         "%llu on the %s timeout\n",
                  static_cast<unsigned long long>(g_mirrors_live.load(std::memory_order_relaxed)),
                  double(now - last) / 1000.0,
                  static_cast<unsigned long long>(g_mirror_signals.exchange(0, std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(g_mirror_timeouts.exchange(0, std::memory_order_relaxed)));
+                 static_cast<unsigned long long>(g_mirror_timeouts.exchange(0, std::memory_order_relaxed)),
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+                 "150 ms"
+#else
+                 "10 ms"
+#endif
+                 );
 }
 
 VOID CALLBACK on_fence_progress(PTP_CALLBACK_INSTANCE, PVOID context, PTP_WAIT, TP_WAIT_RESULT result) {
     auto* mirror = static_cast<FenceMirror*>(context);
     note_mirror_run(result);
     const std::uint64_t value = refresh_mirror(mirror);
+    g_mirror_last_val.store(value, std::memory_order_relaxed);
     if (value == ~std::uint64_t{0}) return;
     if (result == WAIT_OBJECT_0) {
         const HRESULT hr = mirror->fence->SetEventOnCompletion(value + 1, mirror->event);
@@ -1388,9 +1437,21 @@ FenceMirror* fence_mirror(ChildProxy* self) {
     FenceMirror* m = self->mirror.load(std::memory_order_relaxed);
     if (!m && (m = new (std::nothrow) FenceMirror)) {
         m->fence = reinterpret_cast<ID3D12Fence*>(self->real);
-        refresh_mirror(m);
+        const std::uint64_t initial = refresh_mirror(m);
         m->event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (m->event) m->wait = CreateThreadpoolWait(on_fence_progress, m, nullptr);
+        AcquireSRWLockExclusive(&g_mirror_list_lock);
+        g_mirror_list.push_back(m);
+        ReleaseSRWLockExclusive(&g_mirror_list_lock);
+        static bool hook_set = false;
+        if (!hook_set) {
+            hook_set = true;
+            gta6rt_isa_set_wait_timeout_hook(&poll_fence_mirror_hook);
+        }
+        std::fprintf(stderr,
+                     "[rt] d3d12_xs: fence slot 12 mirror created: addr=%p fence=%p event=%p wait=%p initial=0x%llx\n",
+                     static_cast<void*>(&m->completed), static_cast<void*>(m->fence), m->event, m->wait,
+                     static_cast<unsigned long long>(initial));
         if (m->wait) {
             g_mirrors_live.fetch_add(1, std::memory_order_relaxed);
             wait_for_fence_progress(m);
@@ -1445,6 +1506,16 @@ void destroy_child(ChildProxy* self) {
         WaitForThreadpoolWaitCallbacks(mirror->wait, TRUE);
         CloseThreadpoolWait(mirror->wait);
         g_mirrors_live.fetch_sub(1, std::memory_order_relaxed);
+    }
+    if (mirror) {
+        AcquireSRWLockExclusive(&g_mirror_list_lock);
+        for (auto it = g_mirror_list.begin(); it != g_mirror_list.end(); ++it) {
+            if (*it == mirror) {
+                g_mirror_list.erase(it);
+                break;
+            }
+        }
+        ReleaseSRWLockExclusive(&g_mirror_list_lock);
     }
     delete self;
     const unsigned long left = real ? real->Release() : 0;
