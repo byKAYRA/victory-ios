@@ -1579,6 +1579,9 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_METAL_TSHARP_SCAN", "0");
     ios_set_env("GTA6RT_METAL_BINDLESS_WIDE", "0");
     ios_set_env("LEONIDA_CONSOLE_VSHARP_MEMO", "0");
+    // Build B: disable slot-133 host-buffer import (393 MiB wired across 720 windows) to test lifting resident RAM
+    // off 51 MiB compression thrash in stage "landing"; falls back cleanly to shadow/copy path.
+    ios_set_env("LEONIDA_SLOT133_IMPORT", "0");
     ios_set_env("LEONIDA_FSDRAW_POKE_CB", "1");
     // Defer slot-70 streamed title textures, drop 2 top mips on >=256x256 software-decoded BC textures (~16x RAM vs full RGBA8),
     // and cap title-texture backing at 48 MiB on 4 GiB iOS to survive slot-76/render-target creation spike past t=78s.

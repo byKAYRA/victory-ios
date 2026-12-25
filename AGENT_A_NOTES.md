@@ -431,3 +431,17 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
   1. `engine/os/src/vm.cpp:663` & `engine/d3d12_vulkan/platform/win32_host.cpp:1118`: Darwin'de `MADV_FREE_REUSABLE` (`MADV_FREE` fallback'lı) — iOS `phys_footprint` hesabından anında düşer.
   2. `engine/d3d12_metal/shims/d3d12_metal_device.cpp:17751`: iOS'ta `title_tiled_`/`title_linear_` `kKeep` tavanı `4 MiB → 256 KiB` (`~7.5 MiB` `DefaultMallocZone` tasarrufu).
   3. `engine/isa/fexcore/fexcore_backend.cpp:863` & `engine/host/src/main.cpp:1604`: `GTA6RT_FEX_MAXINST` desteği + iOS'ta `GTA6RT_FEX_MULTIBLOCK="0"` (soğuk açılış JIT cache büyümesi ve derleme takılması azalır).
+
+#### `eedc4ea` + `+674` Shader Cihaz Testi (pid `28524`) & Build B Uygulaması (Ajan A)
+- **Doğrulanan ilerleme (`pid 28524`):**
+  - `D:\6_ios_menu\shaders\` +674 eksik shader eklendi (`manifest.tsv`: `5033 -> 5707`, `native_hashes.txt`: `2513 -> 3187`, `spirv/index.json`: `2524 -> 3198`; +7 yeni `PSO_DIAGNOSTIC` digest de lokalden eklendi -> `5714 / 3194 / 3205`).
+  - `slot 57` (`native_hashes.txt`): **`11.113 ok, 0 failed`** (`vk-counters`: `52.673` graphics PSO ok, `4.869` failed; `1.207` compute PSO ok, `1.482` failed). Önceki 14 `PSO_DIAGNOSTIC` digest'inin tamamı geçti.
+  - `stage "landing"` (`game_state == 3`, `session == 3`) 8,2 sn daha erken açıldı (`39,0s -> 30,8s`). `0` d3d12 kilit beklemesi, `0` failed CB, `0` Jetsam.
+- **Siyah ekran teşhisi:** Tüm 32 draw hâlâ `VS_Blit` + `PS_BlitColour` (`pipelines created 2`); `presents` `t=9s`'de `35`'te durdu (`idle 139s`). `stage "landing"` anında:
+  1. `footprint 2239 MiB` (`101%`, `OS critical`, **`resident 51 MiB` / `2019 MiB` compressed**, `load 259.5`) — en büyük kalem `slot-133 windows: 393 MiB (720)`.
+  2. `mwaitx` `684/10s -> 9959/10s` (`113.285` timeout, `4` wake); `step_ns` `20 us`'da kaldığı için `budget=1000 us`'da bekleme başına 50 Mach syscall yakıyordu.
+  3. `LEONIDA_FSDRAW_POKE_CB=1` Metal `d3d12_com.cpp` içine bağlanmamıştı.
+- **Build B (uygulandı):**
+  1. `engine/isa/fexcore/fexcore_backend.cpp`: `step_ns < min_ns` iken `step_ns = min(min_ns, 1 ms)` (50× daha az syscall) + `mwaitx:` raporuna `hot timeout word/val/streak`.
+  2. `engine/d3d12_metal/shims/d3d12_com.cpp`: `LEONIDA_FSDRAW_POKE_CB=1` kancası eklendi (`d3d12_vulkan` ile birebir).
+  3. `engine/host/src/main.cpp`: `LEONIDA_SLOT133_IMPORT="0"` (A/B testi: `393 MiB` wired import kesilip shadow/kopya yoluna düşülür).

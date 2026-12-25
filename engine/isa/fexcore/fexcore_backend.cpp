@@ -670,6 +670,7 @@ std::atomic<bool> g_fex_wp_ready{false};
 std::atomic<uint64_t> g_fex_monitors{0}, g_fex_waits{0}, g_fex_woken{0}, g_fex_timeouts{0}, g_fex_unarmed{0}, g_fex_sync_err{0};
 std::atomic<uint64_t> g_fex_last_rep{0}, g_fex_last_waits{0};
 std::atomic<uint32_t> g_fex_last_timer{0};
+std::atomic<uint64_t> g_fex_last_to_word{0}, g_fex_last_to_val{0}, g_fex_last_to_streak{0};
 
 uint64_t fex_now_ns() {
     static const mach_timebase_info_data_t tb = [] {
@@ -699,6 +700,8 @@ void fex_init_wait_params() {
     p.max_ns = fex_env_us("GTA6RT_ISA_MWAITX_MAX_US", p.max_ns);
     if (p.step_ns == 0) p.step_ns = 1000;
     if (p.max_ns < p.min_ns) p.max_ns = p.min_ns;
+    // Avoid waking every 20 us when the caller raised the minimum wait budget (cuts Mach syscalls 50x at min=1 ms).
+    if (p.step_ns < p.min_ns) p.step_ns = p.min_ns > 1000000ull ? 1000000ull : p.min_ns;
     g_fex_wp = p;
     g_fex_wp_ready.store(true, std::memory_order_release);
     log_line("fex mwaitx emulation: spin %llu us, step %llu us, budget %llu..%llu us",
@@ -722,11 +725,14 @@ void fex_wait_report(uint64_t t) {
     if (t - last < 10000000000ull || !g_fex_last_rep.compare_exchange_strong(last, t)) return;
     const uint64_t w = g_fex_waits.load(), dw = w - g_fex_last_waits.exchange(w);
     log_line("mwaitx: %llu waits in the last %.1f s (%llu in all: %llu woken by a write, %llu at the budget, %llu "
-             "without monitorx, %llu wait errors); title timer %u ticks",
+             "without monitorx, %llu wait errors); title timer %u ticks; hot timeout word=0x%llx val=0x%llx streak=%llu",
              (unsigned long long)dw, double(t - last) / 1e9, (unsigned long long)w,
              (unsigned long long)g_fex_woken.load(), (unsigned long long)g_fex_timeouts.load(),
              (unsigned long long)g_fex_unarmed.load(), (unsigned long long)g_fex_sync_err.load(),
-             g_fex_last_timer.load());
+             g_fex_last_timer.load(),
+             (unsigned long long)g_fex_last_to_word.load(std::memory_order_relaxed),
+             (unsigned long long)g_fex_last_to_val.load(std::memory_order_relaxed),
+             (unsigned long long)g_fex_last_to_streak.load(std::memory_order_relaxed));
 }
 
 void fex_monitorx_thunk(gta6rt_guest_frame* f, void*) {
@@ -808,6 +814,12 @@ void fex_mwaitx_thunk(gta6rt_guest_frame* f, void*) {
         t = fex_now_ns();
     }
     g_fex_timeouts.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t prev_w = g_fex_last_to_word.exchange(m.word, std::memory_order_relaxed);
+    g_fex_last_to_val.store(m.snap[(m.word - m.line) / 8], std::memory_order_relaxed);
+    if (prev_w == m.word)
+        g_fex_last_to_streak.fetch_add(1, std::memory_order_relaxed);
+    else
+        g_fex_last_to_streak.store(1, std::memory_order_relaxed);
 }
 
 uint64_t fex_zen_wait_entry(ZenWaitKind kind) {
