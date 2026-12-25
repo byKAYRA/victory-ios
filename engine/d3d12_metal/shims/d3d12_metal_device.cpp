@@ -7072,10 +7072,18 @@ struct DeviceState {
             }
             std::memset(heap->copy, 0, std::size_t(bytes + heap->guard));
             if (!heap->input) {
-                heap->mirror.assign(std::size_t(bytes), 0);
-                heap->made.assign(std::size_t(bytes), 0);
-                heap->input = heap->mirror.data();
-                heap->previous = heap->made.data();
+                if (bytes <= SIZE_MAX / 2)
+                    heap->scratch.reset(static_cast<std::uint8_t*>(
+                        VirtualAlloc(nullptr, bytes * 2, MEM_TOP_DOWN | MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)));
+                if (heap->scratch) {
+                    heap->input = heap->scratch.get();
+                    heap->previous = heap->scratch.get() + bytes;
+                } else {
+                    heap->mirror.assign(std::size_t(bytes), 0);
+                    heap->made.assign(std::size_t(bytes), 0);
+                    heap->input = heap->mirror.data();
+                    heap->previous = heap->made.data();
+                }
             }
             heap->retry.assign(std::size_t(bytes / kDescriptorSize), 0);
             heap->live_vsharps.reset(std::size_t(bytes / kDescriptorSize));

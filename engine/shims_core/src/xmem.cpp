@@ -1081,6 +1081,11 @@ void* xmem_virtual_alloc(void* address, uint64_t size, uint32_t allocation_type,
     }
 
     const std::lock_guard lock(g_mutex);
+    if ((host_type & kMemReset) && !(host_type & (kMemReserve | kMemCommit)) && address) {
+        if (size >= (1u << 20)) RTLOG(INFO, "xmem: XMemVirtualAlloc MEM_RESET %p size %llu", address, static_cast<unsigned long long>(size));
+        gta6rt_vm_reset(address, size);
+        return address;
+    }
     if (entry_pool_wanted()) ensure_pool();
     if (replace) {
         const uintptr_t start = reinterpret_cast<uintptr_t>(address);

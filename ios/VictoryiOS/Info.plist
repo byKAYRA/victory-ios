@@ -22,6 +22,11 @@
 	<true/>
 	<key>UIFileSharingEnabled</key>
 	<true/>
+	<key>LSEnvironment</key>
+	<dict>
+		<key>MallocMediumZone</key>
+		<string>0</string>
+	</dict>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>

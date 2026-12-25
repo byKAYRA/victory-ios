@@ -30,7 +30,7 @@ public:
     }
 
     template <class F>
-    static bool start(Thread& out, F&& fn, const char* name = nullptr) {
+    static bool start(Thread& out, F&& fn, const char* name = nullptr, bool guest = true) {
         auto* boxed = new std::function<void()>(std::forward<F>(fn));
         gta6rt_thread_desc d{};
         d.fn = [](void* p) {
@@ -39,7 +39,7 @@ public:
         };
         d.arg = boxed;
         d.name = name;
-        d.guest = 1;
+        d.guest = guest ? 1 : 0;
         gta6rt_thread* t = nullptr;
         const gta6rt_status s = gta6rt_thread_create(&d, &t);
         if (s == GTA6RT_OK) {

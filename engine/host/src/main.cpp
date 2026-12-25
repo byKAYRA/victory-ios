@@ -1576,7 +1576,11 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_METAL_BC_MIP_DROP", "2");
     ios_set_env("LEONIDA_TITLE_FILL_ASYNC", "0");
     ios_set_env("GTA6RT_METAL_TITLE_BACK_MB", "48");
-    ios_set_env("GTA6RT_METAL_REPLACED_RELEASE_S", "5");
+    ios_set_env("GTA6RT_METAL_REPLACED_RELEASE_S", "2");
+    // Trim DirectStorage host worker count/depth and heap-scan thread contention on 4 GiB iOS.
+    ios_set_env("LEONIDA_DSTORAGE_POOL", "2");
+    ios_set_env("LEONIDA_DSTORAGE_DEPTH", "8");
+    ios_set_env("LEONIDA_CONSOLE_HEAP_SCAN_STRIPES", "1");
     // iOS shader pack has no separate "dual" variant rows; avoid unconditional PSO refusal.
     ios_set_env("GTA6RT_METAL_DUAL_SOURCE", "0");
     // Keep presents ordered with held queue work and forward console barrier slots 131/132.

@@ -200,7 +200,7 @@ public:
         tick_ = tick;
         context_ = context;
         stopping_ = false;
-        return rt::gdk::Thread::start(thread_, [this] { run(); }, "silent audio");
+        return rt::gdk::Thread::start(thread_, [this] { run(); }, "silent audio", /*guest=*/false);
     }
     void stop() {
         if (!thread_.joinable()) return;
@@ -263,7 +263,7 @@ public:
         tick_ = tick;
         context_ = context;
         stopping_.store(false);
-        return rt::gdk::Thread::start(thread_, [this] { run(); }, "audio pacer");
+        return rt::gdk::Thread::start(thread_, [this] { run(); }, "audio pacer", /*guest=*/false);
     }
     void stop() {
         if (!thread_.joinable()) return;

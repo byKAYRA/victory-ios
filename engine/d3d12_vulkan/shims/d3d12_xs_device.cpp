@@ -25,6 +25,9 @@
 // behind the device before a presenter exists, so WaitFrameEventX returns at once with a fresh non-zero token.
 #include "../src/title_va_alias.h"
 #include "d3d12_xs_device.h"
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include "xmem.h"
 #include <gta6rt/com_thunk.h>
 #include <gta6rt/isa.h>
@@ -1327,7 +1330,11 @@ std::uint64_t refresh_mirror(FenceMirror* m) {
 }
 
 void wait_for_fence_progress(FenceMirror* mirror) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    constexpr LONGLONG kRewindPollInterval = -150 * 10'000;  // 150 ms on iOS (reduces idle threadpool wakes)
+#else
     constexpr LONGLONG kRewindPollInterval = -10 * 10'000;  // 10 ms in relative 100 ns units
+#endif
     ULARGE_INTEGER due{};
     due.QuadPart = static_cast<ULONGLONG>(kRewindPollInterval);
     FILETIME timeout{due.LowPart, due.HighPart};

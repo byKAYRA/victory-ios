@@ -761,7 +761,7 @@ private:
     PreparePool() {
         for (unsigned i = 0; i < io_policy().pool; ++i) {
             rt::gdk::Thread t;
-            if (!rt::gdk::Thread::start(t, [this] { loop(); }, "dstorage prepare")) break;
+            if (!rt::gdk::Thread::start(t, [this] { loop(); }, "dstorage prepare", /*guest=*/false)) break;
             t.detach();
             ++started_;
         }
@@ -806,7 +806,7 @@ public:
                                               static_cast<void*>(this), desc_.SourceType == DSTORAGE_REQUEST_SOURCE_FILE ? "file" : "mem",
                                               unsigned(desc_.Capacity), int(desc_.Priority), int(desc_.Options.AutoSubmitDisabled),
                                               desc_.Name ? desc_.Name : "-", static_cast<unsigned long long>(leonida::dstorage::shapes::thread_id()));
-        return rt::gdk::Thread::start(worker_, [this] { run(); }, "dstorage queue");
+        return rt::gdk::Thread::start(worker_, [this] { run(); }, "dstorage queue", /*guest=*/false);
     }
     ~Queue() {
         Close();

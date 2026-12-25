@@ -386,3 +386,11 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
 - **Uygulanan düzeltme (Ajan A):**
   - `engine/host/src/main.cpp`: `GTA6RT_METAL_BC_MIP_DROP` `1 → 2` ve `GTA6RT_METAL_TITLE_BACK_MB` `160 → 48` (~100–113 MiB GPU RAM tasarrufu + ~4× daha hızlı CPU BC decode; `t=78s` `slot 76`/RT tahsis sıçramasını sağ atlatmak için).
 - **Bir sonraki adım (gerekirse):** `t=78s` sonrasında da Jetsam vurursa `render targets` (`319 MiB`) / `imported title pages` (`295 MiB`) ve `console heap refresh` (`85.3 ms/sub`, `load 189`) incelenecek.
+
+#### Paralel Derin RAM/CPU Denetimi & Uygulanan Paket (`aba71c7` sonrası)
+1. **`ConsoleHeap::mirror` & `made` demand-zero `VirtualAlloc` (`d3d12_metal_device.cpp:7074-7085`):** `38 MiB` heap için `mirror.assign` + `made.assign`'ın `DefaultMallocZone`'da erken kirlettiği **`76 MiB`** yerine `VirtualAlloc(bytes * 2)` (fall-back'li) kullanılıyor (sub başına sadece `6.7 KiB` değiştiği için dokunulmayan sayfalar 0 RAM).
+2. **Host-only `dstorage` & `silent_audio` thread'leri `guest=false` (`gdk_thread.h`, `dstorage.cpp`, `silent_audio.cpp`):** `25+` host worker'ın gereksiz `sigaltstack` + `4 MiB` `callret` + tam `FEXCore` state/LookupCache tahsisi kaldırıldı (`~20–60 MiB` + `~300 MiB` VA).
+3. **`XMemVirtualAlloc(MEM_RESET)` (`xmem.cpp:1084-1088`):** Önceden sessizce yutulan `kMemReset` artık `TitleVirtualAlloc` gibi `gta6rt_vm_reset()` (`MADV_FREE`) çağırıyor.
+4. **`fence slot 12 mirrors` polling `10 ms → 150 ms` iOS'ta (`d3d12_xs_device.cpp:1330`):** 5 mirror'da saniyede `258–294` gereksiz `gta6rt-tp` uyanışını ~`33/sn`'ye indirir (`SetEventOnCompletion` gerçek ilerlemede anında uyandırmaya devam eder).
+5. **`main.cpp` + `Info.plist`:** `LEONIDA_DSTORAGE_POOL=2`, `LEONIDA_DSTORAGE_DEPTH=8`, `LEONIDA_CONSOLE_HEAP_SCAN_STRIPES=1`, `GTA6RT_METAL_REPLACED_RELEASE_S=2`, `Info.plist` `LSEnvironment.MallocMediumZone="0"` (`libmalloc` init öncesi).
+- **Bilerek ertelenenler (test sonrası gerekirse):** `rt-alias` / `slot-133` GPU-written çizim anına erteleme (`~130–250 MiB`), `GTA6RT_METAL_RT_IN_PLACE=census`/`1`, `console heap` high-water taraması, arm64 `FSR4` (`ffx_exports.cpp:279`) bypass, `SharedCodeBufferManager` (`64 MiB` JIT low-VA güvenliği için korundu).
