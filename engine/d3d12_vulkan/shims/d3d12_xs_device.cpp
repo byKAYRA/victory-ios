@@ -1450,7 +1450,8 @@ FenceMirror* fence_mirror(ChildProxy* self) {
         }
         std::fprintf(stderr,
                      "[rt] d3d12_xs: fence slot 12 mirror created: addr=%p fence=%p event=%p wait=%p initial=0x%llx\n",
-                     static_cast<void*>(&m->completed), static_cast<void*>(m->fence), m->event, m->wait,
+                     static_cast<const void*>(const_cast<const std::uint64_t*>(&m->completed)),
+                     static_cast<void*>(m->fence), m->event, m->wait,
                      static_cast<unsigned long long>(initial));
         if (m->wait) {
             g_mirrors_live.fetch_add(1, std::memory_order_relaxed);
