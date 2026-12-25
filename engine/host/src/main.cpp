@@ -1545,7 +1545,10 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     std::string archive_dir = std::string(run_dir) + "/pipeline-archive";
     ios_set_env("LEONIDA_CONSOLE_PROFILE", "series-s");
     ios_set_env("LEONIDA_TITLE_MEMORY_MB", "1024");
-    ios_set_env("LEONIDA_ARENA_MB", "128");
+    // Bound null-slot heap padding on iOS (default kHeapIndexReach is 64 MiB per heap);
+    // keeps both console descriptor heaps + FSR buffers inside a 96 MiB wired arena (-32 MiB RAM).
+    ios_set_env("LEONIDA_HEAP_GUARD_MB", "4");
+    ios_set_env("LEONIDA_ARENA_MB", "96");
     ios_set_env("LEONIDA_XMEM_CONTIG_SLACK_MB", "16");
     ios_set_env("GTA6RT_GPU", "metal");
     ios_set_env("GTA6RT_METAL_PREPARE_ON_BIND", "1");

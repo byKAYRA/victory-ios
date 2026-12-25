@@ -343,3 +343,29 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
 - **`98e9c46` cihaz testi sonucu:** `LEONIDA_ARENA_MB=128` (`in use 103 MiB`), `footprint 1749 MiB (%79)`, `headroom 598 MiB`. Bu koşuda `+12s` (`presents 2`) anında `ShadowMutexScope` tam kilidi yakaladı:
   `shadow_mutex=busy (tid=1931951 held=60013 ms phase=refresh:shadows detail=0x4)` (`load 3.9` — CPU döngüsü değil, kilit beklemesi).
 - **Uygulanan düzeltme (bu commit):** `ShadowPages::refresh()` içine `refresh:lock`, `refresh:map`, `refresh:aliases`, `refresh:pins`, `refresh:watch`, `refresh:walk`, `refresh:unlock`, `refresh:jobs` alt-aşama izlemesi eklendi.
+
+---
+
+### Ajan A İncelemesi & `6a1a255` Cihaz Testi Analizi (2026-12-25, `byKAYRA`)
+
+#### Peer-Review (`8692fa9..6a1a255`)
+- `prepare_on_bind`, lazy `Cold` `PipelineState`, tek `PrivateData` `PsoStreamRecord`, `vm.cpp` 38.9s kilitlenme düzeltmesi, `MWAITX` uyku, `BC` mip-drop, `last_breath.log`, `RemoteIO` ses, dokunmatik `Pad`, `wcstombs_s`, `ShadowMutexScope` ve `refresh:*` alt-aşama izleme: temiz ve büyük ilerleme.
+
+#### `6a1a255` (pid `24434`) Log Bulguları — Neden Ekran Hâlâ Siyah?
+1. **Gerçek siyah ekran sebebi (donanım/sunum hatası değil):**
+   - `pipelines created 2, compiled 2` ve `[rt] d3d12-metal work t=36s (last 10 s, 42 presents; per frame): draw rect-list 1.0 (recorded 1.0)`.
+   - Tek çizilen shader çifti `VS_Blit_6e5520d1_Wrapped, PS_BlitColour_6e5520d1_Wrapped` (`cas/8a/8a23b39b...msl` doğrulandı: **hiç texture örneklemiyor**, sadece `in.m_4 * cbv[32..48]` düz renk/fade blit).
+   - `movies.rpf` açıldı (`fd=70`) ancak Bink video/splash/menü çizimine henüz ulaşılmadı.
+2. **Durma/kapanma sebebi (`+34s`, `last_breath.log` + `engine.log:3284-3291`):**
+   - Bu koşuda `shadow_mutex` kilitlenmedi (`free`); `title_texture_mutex` `+33s`'de doku yaparken `busy` idi (ardından `DXGI 61 256x1`, `512x512` üretildi).
+   - `+23.5s..+26s`: `43 presents`; `+31s`: `footprint 2296 MiB`, `headroom 51 MiB`, `critical`; `+32s`: OS `1870 MiB`'a sıkıştırdı (`headroom 477 MiB`).
+   - `+33..34s`: `XUser AddAsync -> "Player"`, 35+ `.ttpf` açılışı, `amd_fidelityfx_upscaler_xbox.dll`, 5× `CreateHeap` ve `slot 76` sonrası `gpu 473 -> 566 -> 633 MiB`, `machine wired 925 -> 1597 MiB` (`+672 MiB`!) sıçradı ve Jetsam kesti.
+3. **Kök RAM israfı yakalandı (`engine.log:612, 3284`):**
+   - `LEONIDA_HEAP_GUARD_MB` ayarlı olmadığı için varsayılan `kHeapIndexReach = 64 MiB` null-slot dolgusu **her** konsol descriptor heap'ine eklendi:
+     - Heap #1 (`38 MiB` + `64 MiB` guard) = **`102.0 MiB`** (`128 MiB` arena içinde!)
+     - Heap #2 (`5.12 MiB` + `64 MiB` guard) = **`69.12 MiB`** → `arena refused 69.12 MiB`!
+   - `slot 57`: `8919 ok 1322 failed` (`1019 block 0, 303 block 1`); `slot 67`: `42 ok` (`+27s`), ardından `call 2689`'a kadar red (`3` adet `<= 8 KiB`: `4736, 6464, 8128 B`).
+
+#### Uygulanan Düzeltme (Ajan A)
+- `engine/host/src/main.cpp`: `LEONIDA_HEAP_GUARD_MB="4"` (`64 MiB → 4 MiB` null-slot dolgusu/heap) ve `LEONIDA_ARENA_MB="96"` (`-32 MiB` wired GPU RAM, yine de `+28 MiB` net daha fazla kullanılabilir arena alanı: `42 + 9.12 + 4.4 + 20.55 ≈ 76 MiB`).
+- Sunucu yeniden başlatma sonrası `tools/lan_serve.py` (`--dir D:\6_ios_menu --raw-dir D:\6\GTA6.Xbox.v1.0.2.1 --port 8765`) yeniden ayağa kaldırıldı.
