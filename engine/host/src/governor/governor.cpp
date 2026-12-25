@@ -628,6 +628,7 @@ void poll_thread() {
 // The same thread watches the presenter: no present for kStallS seconds (after the first one) logs every blocked
 // wait (thread, object, how long) into engine.log so a frozen frame loop shows what it waits on.
 extern "C" __attribute__((weak_import)) uint64_t gta6rt_d3d12_metal_present_count(void);
+extern "C" __attribute__((weak_import)) void gta6rt_d3d12_metal_stall_info(char* buf, size_t cap);
 
 std::mutex g_breath_mu;
 std::deque<std::string> g_breath_ring;
@@ -707,12 +708,14 @@ void breath_thread() {
         if (last_change_presents > 0 && t - last_change_t >= kStallS && t - last_stall_log >= 10.0) {
             last_stall_log = t;
             stall_open = true;
+            char d3d_buf[512] = {};
+            if (gta6rt_d3d12_metal_stall_info) gta6rt_d3d12_metal_stall_info(d3d_buf, sizeof d3d_buf);
             char buf[8192];
             const size_t n = gta6rt_os_dump_waits(buf, sizeof buf, 2000);
-            std::fprintf(stderr, "[gov] [stall] no present for %.0fs (presents %" PRIu64 ", stage \"%s\"); %zu thread(s) blocked >= 2 s:\n%s",
-                         t - last_change_t, presents, stage.c_str(), n, buf);
+            std::fprintf(stderr, "[gov] [stall] no present for %.0fs (presents %" PRIu64 ", stage \"%s\"); %zu thread(s) blocked >= 2 s:\n%s%s",
+                         t - last_change_t, presents, stage.c_str(), n, d3d_buf, buf);
             breath_note("[stall] no present for " + std::to_string(int(t - last_change_t)) + "s, " + std::to_string(n) +
-                        " thread(s) blocked >= 2s (details in engine.log)");
+                        " thread(s) blocked >= 2s" + (d3d_buf[0] ? std::string(" | ") + d3d_buf : std::string(" (details in engine.log)")));
         }
     }
 }

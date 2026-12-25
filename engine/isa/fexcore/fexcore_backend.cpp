@@ -761,6 +761,12 @@ void fex_mwaitx_thunk(gta6rt_guest_frame* f, void*) {
     if (budget < g_fex_wp.min_ns) budget = g_fex_wp.min_ns;
     if (budget > g_fex_wp.max_ns) budget = g_fex_wp.max_ns;
     const uint64_t deadline = start + budget;
+    static std::atomic<bool> logged_first{false};
+    if (!logged_first.exchange(true, std::memory_order_relaxed)) {
+        log_line("fex mwaitx first call: addr=0x%llx ecx=0x%llx ebx=%u budget=%llu us",
+                 static_cast<unsigned long long>(m.word), static_cast<unsigned long long>(ecx),
+                 static_cast<unsigned>(ebx), static_cast<unsigned long long>(budget / 1000));
+    }
     fex_wait_report(start);
     for (uint64_t t = start; t - start < g_fex_wp.spin_ns; t = fex_now_ns()) {
         if (fex_line_changed(m)) {
@@ -772,7 +778,8 @@ void fex_mwaitx_thunk(gta6rt_guest_frame* f, void*) {
     uint64_t t = fex_now_ns();
     bool use_sync = true;
     while (t < deadline) {
-        const uint64_t step = deadline - t < g_fex_wp.step_ns ? deadline - t : g_fex_wp.step_ns;
+        uint64_t step = deadline - t < g_fex_wp.step_ns ? deadline - t : g_fex_wp.step_ns;
+        if (step > 1000000ull) step = 1000000ull;  // never sleep >1 ms in one syscall
         bool slept = false;
         if (use_sync) {
             if (__builtin_available(macOS 14.4, iOS 17.4, *)) {

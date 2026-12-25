@@ -1568,10 +1568,10 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("GTA6RT_METAL_MEMORY_REPORT_S", "5");
     ios_set_env("GTA6RT_METAL_MALLOC_TRACE", "1");
     // Defer slot-70 streamed title textures, drop 1 top mip on >=256x256 software-decoded BC textures (~4x RAM & CPU cut),
-    // fill asynchronously off the render thread, and bound total title-texture backing on 4 GiB iOS.
+    // and bound total title-texture backing on 4 GiB iOS (keep async fill off while isolating title_window_mutex stall).
     ios_set_env("GTA6RT_METAL_DEFER_STREAMED_TITLES", "1");
     ios_set_env("GTA6RT_METAL_BC_MIP_DROP", "1");
-    ios_set_env("LEONIDA_TITLE_FILL_ASYNC", "1");
+    ios_set_env("LEONIDA_TITLE_FILL_ASYNC", "0");
     ios_set_env("GTA6RT_METAL_TITLE_BACK_MB", "160");
     ios_set_env("GTA6RT_METAL_REPLACED_RELEASE_S", "5");
     // iOS shader pack has no separate "dual" variant rows; avoid unconditional PSO refusal.

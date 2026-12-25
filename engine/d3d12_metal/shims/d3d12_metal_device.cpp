@@ -2228,6 +2228,32 @@ struct DeviceState {
     // title remaps per request, so a whole-pool allocation is not possible.
     static constexpr std::uint64_t kPoolExtentMax = 1ull << 20;
     std::mutex title_window_mutex;  // taken before shadow_mutex, never under it
+    std::atomic<std::uint64_t> title_window_lock_tid{0};
+    std::atomic<std::uint64_t> title_window_lock_since_ms{0};
+    std::atomic<std::uint64_t> title_window_lock_va{0};
+    std::atomic<const char*> title_window_lock_phase{"none"};
+    struct TitleWindowLockScope {
+        DeviceState& st;
+        std::unique_lock<std::mutex> lock;
+        TitleWindowLockScope(DeviceState& s, const char* phase, std::uint64_t va = 0)
+            : st(s), lock(s.title_window_mutex) {
+            std::uint64_t tid = 0;
+            pthread_threadid_np(nullptr, &tid);
+            st.title_window_lock_tid.store(tid, std::memory_order_relaxed);
+            st.title_window_lock_va.store(va, std::memory_order_relaxed);
+            st.title_window_lock_phase.store(phase, std::memory_order_release);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count();
+            st.title_window_lock_since_ms.store(static_cast<std::uint64_t>(ms), std::memory_order_release);
+        }
+        void phase(const char* p) { st.title_window_lock_phase.store(p, std::memory_order_release); }
+        ~TitleWindowLockScope() {
+            st.title_window_lock_since_ms.store(0, std::memory_order_release);
+            st.title_window_lock_tid.store(0, std::memory_order_release);
+            st.title_window_lock_phase.store("none", std::memory_order_release);
+        }
+    };
     std::vector<TitleWindow> title_windows;
     std::atomic<std::size_t> title_window_count{0};  // title_windows.size(), read without the mutex
     std::uint64_t title_window_bytes = 0;
@@ -4104,20 +4130,25 @@ struct DeviceState {
             return true;
         }
         const std::uint64_t want = std::max<std::uint64_t>(bytes, 1);
-        std::lock_guard lock(title_window_mutex);
+        TitleWindowLockScope tw_lock(*this, "resolve:enter", va);
         if (const std::uint64_t made = aliases.shader_va(va); made != va && !title_pool_short_alias(va, want)) {  // another thread made it meanwhile
             out = made;
             return true;
         }
+        tw_lock.phase("resolve:pool_window");
         if (title_pool_window(va, want, title_hi, out)) return true;
         // A stream pool's address: one mapping for its readable run, shared by both of its views.
+        tw_lock.phase("resolve:pool_memory");
         if (resolve_pool_memory(va, bytes, out)) return true;
         const char* why = "title memory (no readable page)";
+        tw_lock.phase("resolve:readable_page");
         if (readable_page(va)) {
             std::uint64_t lo = 0, hi = UINT64_MAX;
+            tw_lock.phase("resolve:gap");
             aliases.gap(va, lo, hi);  // never over a slot-133 buffer's range or another window
             lo = std::max(lo, title_lo);  // nor past the title's range
             hi = std::min(hi, title_hi);
+            tw_lock.phase("resolve:in_place");
             if (const std::uint64_t shader = title_window_in_place(va, want, lo, hi)) {
                 out = shader;
                 return true;
@@ -4126,12 +4157,15 @@ struct DeviceState {
             leonida::TitleWindowRange range{};
             if (leonida::title_window_range(va, want, lo, hi, kTitleWindowAlign, kTitleWindowMax, title_window_cap,
                                             title_window_bytes, range)) {
+                tw_lock.phase("resolve:pool_mirror");
                 if (std::uint64_t shader = 0; title_pool_on() && title_pool_mirror(range.start, range.size, shader)) {
                     title_window_bytes += range.size;
                     out = shader + (va - range.start);
                     return true;
                 }
+                tw_lock.phase("resolve:make_window");
                 if (const std::uint64_t offset = make_title_window(range.start, range.size)) {
+                    tw_lock.phase("resolve:aliases_add");
                     aliases.add(range.start, range.size, offset);
                     out = offset + (va - range.start);
                     return true;
@@ -4142,6 +4176,7 @@ struct DeviceState {
         // No window (the budget or the arena is full, or the page is not committed yet): the persistent geometry
         // copy backs the range instead, refreshed when its source pages change. A raw address never comes out of
         // this; when neither backing is available the view is written with no records.
+        tw_lock.phase("resolve:geometry_va");
         if (const std::uint64_t copy = geometry_va(va, want, false)) {
             aliases.add(va, want, copy);
             out = copy;
@@ -5664,19 +5699,25 @@ struct DeviceState {
                      (unsigned long long)arena.allocations, (unsigned long long)arena.failures, arena.blocks.count(),
                      arena.blocks.largest().size * mib, arena.blocks.free_bytes() * mib);
         {
-            std::lock_guard windows(title_window_mutex);
-            const auto geometry_spans = std::count_if(pool_spans.begin(), pool_spans.end(),
-                                                      [](const PoolSpan& span) { return span.geometry; });
-            std::fprintf(stderr,
-                         "[rt] d3d12: title memory: %zu windows (%llu KiB of a %llu MiB budget, %llu refused), %zu "
-                         "stream-pool extents (one mapping each, %llu KiB; %lld by geometry copy), %llu addresses "
-                         "given a zero-size view\n",
-                         title_windows.size(), static_cast<unsigned long long>(title_window_bytes >> 10),
-                         static_cast<unsigned long long>(title_window_cap >> 20),
-                         static_cast<unsigned long long>(title_window_refusals), pool_spans.size(),
-                         static_cast<unsigned long long>(pool_span_bytes >> 10),
-                         static_cast<long long>(geometry_spans),
-                         static_cast<unsigned long long>(unbacked_requests));
+            std::unique_lock windows(title_window_mutex, std::try_to_lock);
+            if (!windows.owns_lock()) {
+                std::fprintf(stderr, "[rt] d3d12: title memory: skipped (title_window_mutex busy; phase=%s va=0x%llx)\n",
+                             title_window_lock_phase.load(std::memory_order_acquire),
+                             static_cast<unsigned long long>(title_window_lock_va.load(std::memory_order_relaxed)));
+            } else {
+                const auto geometry_spans = std::count_if(pool_spans.begin(), pool_spans.end(),
+                                                          [](const PoolSpan& span) { return span.geometry; });
+                std::fprintf(stderr,
+                             "[rt] d3d12: title memory: %zu windows (%llu KiB of a %llu MiB budget, %llu refused), %zu "
+                             "stream-pool extents (one mapping each, %llu KiB; %lld by geometry copy), %llu addresses "
+                             "given a zero-size view\n",
+                             title_windows.size(), static_cast<unsigned long long>(title_window_bytes >> 10),
+                             static_cast<unsigned long long>(title_window_cap >> 20),
+                             static_cast<unsigned long long>(title_window_refusals), pool_spans.size(),
+                             static_cast<unsigned long long>(pool_span_bytes >> 10),
+                             static_cast<long long>(geometry_spans),
+                             static_cast<unsigned long long>(unbacked_requests));
+            }
         }
     }
 
@@ -23548,6 +23589,41 @@ uint64_t gpu_memory_release(uint64_t max_bytes) {
     return total;
 }
 
+void stall_info(char* buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    buf[0] = 0;
+    std::unique_lock lock(live_devices_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || live_devices.empty()) return;
+    DeviceState* st = live_devices.back();
+    const std::uint64_t since = st->title_window_lock_since_ms.load(std::memory_order_acquire);
+    const std::uint64_t tid = st->title_window_lock_tid.load(std::memory_order_relaxed);
+    const std::uint64_t va = st->title_window_lock_va.load(std::memory_order_relaxed);
+    const char* phase = st->title_window_lock_phase.load(std::memory_order_acquire);
+    std::uint64_t held_ms = 0;
+    if (since) {
+        const auto now = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+        if (now > since) held_ms = now - since;
+    }
+    bool tt_busy = false;
+    {
+        std::unique_lock tt(st->title_texture_mutex, std::try_to_lock);
+        tt_busy = !tt.owns_lock();
+    }
+    bool sh_busy = false;
+    {
+        std::unique_lock sh(st->shadow_mutex, std::try_to_lock);
+        sh_busy = !sh.owns_lock();
+    }
+    std::snprintf(buf, cap,
+                  "  d3d12 locks: title_window_mutex %s (tid=%llu held=%llu ms phase=%s va=0x%llx) "
+                  "shadow_mutex=%s title_texture_mutex=%s\n",
+                  since ? "HELD" : "free", static_cast<unsigned long long>(tid),
+                  static_cast<unsigned long long>(held_ms), phase ? phase : "?",
+                  static_cast<unsigned long long>(va), sh_busy ? "busy" : "free", tt_busy ? "busy" : "free");
+}
+
 }  // namespace rt::d3d12
 
 extern "C" int gta6rt_d3d12_metal_gpu_memory_report(gta6rt_gpu_bytes* out) {
@@ -23556,6 +23632,10 @@ extern "C" int gta6rt_d3d12_metal_gpu_memory_report(gta6rt_gpu_bytes* out) {
 
 extern "C" uint64_t gta6rt_d3d12_metal_gpu_memory_release(uint64_t max_bytes) {
     return rt::d3d12::gpu_memory_release(max_bytes);
+}
+
+extern "C" void gta6rt_d3d12_metal_stall_info(char* buf, size_t cap) {
+    rt::d3d12::stall_info(buf, cap);
 }
 
 namespace leonida {
