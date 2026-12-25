@@ -445,3 +445,7 @@ Gerçek çizim PSO'ları derlenmeye başladığında karşımıza çıkabilecek 
   1. `engine/isa/fexcore/fexcore_backend.cpp`: `step_ns < min_ns` iken `step_ns = min(min_ns, 1 ms)` (50× daha az syscall) + `mwaitx:` raporuna `hot timeout word/val/streak`.
   2. `engine/d3d12_metal/shims/d3d12_com.cpp`: `LEONIDA_FSDRAW_POKE_CB=1` kancası eklendi (`d3d12_vulkan` ile birebir).
   3. `engine/host/src/main.cpp`: `LEONIDA_SLOT133_IMPORT="0"` (A/B testi: `393 MiB` wired import kesilip shadow/kopya yoluna düşülür).
+
+#### `5534339` (Build B, pid `29402`) — `SLOT133_IMPORT=0` Kök Nedeni & Build C Geri Alma
+- `LEONIDA_SLOT133_IMPORT="0"`, `174 MiB` (`182.452.224 B`) `slot-133` buffer'ını (`0x7ab7b50000`) shadow yoluna zorladı; `96 MiB` arena dışındaki 48 deneme iOS VA alanında çakışıp `E_OUTOFMEMORY` (`0x8007000e`) döndü → oyun `0x1419f4f58` `EXCEPTION_BREAKPOINT` ile kapandı.
+- **Düzeltme:** Yalnızca `LEONIDA_SLOT133_IMPORT="0"` kaldırıldı (varsayılan `1` zorunlu). `mwaitx` `step=min_ns` + `hot timeout` tanısı, Metal `LEONIDA_FSDRAW_POKE_CB=1` ve `+7` yeni `PSO_DIAGNOSTIC` shader (`5714` metallib) korunuyor.
