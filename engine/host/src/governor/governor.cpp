@@ -54,6 +54,7 @@ constexpr double kCooldownS = 15.0;
 Options g_opt;
 Budget g_start_budget;
 std::atomic<uint32_t> g_level{0};
+std::atomic<bool> g_stall_active{false};
 std::atomic<uint32_t> g_os_event{0};
 std::atomic<bool> g_started{false};
 uint64_t g_exe_base = 0;
@@ -542,14 +543,28 @@ void report_thread() {
             }
         }
         const bool log_os = g_opt.report_s != 0;
+        static Categories last_c{};
+        static uint64_t last_walk_ns = 0;
+        auto maybe_walk = [&](const char* why, uint64_t min_interval_ns) -> Categories {
+            const uint64_t now = now_ns();
+            const bool thrashing = g_level.load(std::memory_order_relaxed) >= 3 || last_c.walk_ms > 500.0;
+            if (thrashing && last_walk_ns && (now - last_walk_ns) < min_interval_ns) {
+                Categories cached = last_c;
+                cached.walk_ms = 0;
+                return cached;
+            }
+            last_c = walk(why);
+            last_walk_ns = now_ns();
+            return last_c;
+        };
         if (periodic) {
             const Sample s = take_sample(true);
-            const Categories c = walk(log_os ? "periodic" : "governor");
+            const Categories c = maybe_walk(log_os ? "periodic" : "governor", 60000000000ull);
             line(s, c, "periodic");
         }
         for (const std::string& why : tables) {
             const Sample s = take_sample(true);
-            const Categories c = walk(why.c_str());
+            const Categories c = maybe_walk(why.c_str(), 15000000000ull);
             line(s, c, why.c_str());
             table(s, c, why);
         }
@@ -732,8 +747,13 @@ void dump_active_threads(std::string& out_breath) {
             std::snprintf(out, cap, "0x0");
             return;
         }
-        if (g_exe_base && addr >= g_exe_base && addr < g_exe_base + 0x10000000ull) {
+        if (g_exe_base && addr >= g_exe_base && addr < g_exe_base + 0x0b100000ull) {
             std::snprintf(out, cap, "exe+0x%llx", static_cast<unsigned long long>(addr - g_exe_base));
+            return;
+        }
+        if (g_exe_base && addr >= g_exe_base + 0x0c000000ull && addr < g_exe_base + 0x16000000ull) {
+            std::snprintf(out, cap, "jit+0x%llx",
+                          static_cast<unsigned long long>(addr - (g_exe_base + 0x0c000000ull)));
             return;
         }
         Dl_info info{};
@@ -827,6 +847,7 @@ void breath_thread() {
             const size_t n = gta6rt_os_dump_waits(buf, sizeof buf, 2000);
             std::fprintf(stderr, "[gov] [stall] no present for %.0fs (presents %" PRIu64 ", stage \"%s\"); %zu thread(s) blocked >= 2 s:\n%s%s",
                          t - last_change_t, presents, stage.c_str(), n, d3d_buf, buf);
+            g_stall_active.store(true, std::memory_order_relaxed);
             std::string thr_summary;
             dump_active_threads(thr_summary);
             breath_note("[stall] no present for " + std::to_string(int(t - last_change_t)) + "s, " + std::to_string(n) +
@@ -1056,3 +1077,4 @@ extern "C" int gta6rt_governor_register(gta6rt_governor_action action, const cha
 }
 
 extern "C" uint32_t gta6rt_governor_level(void) { return host::governor::g_level.load(std::memory_order_relaxed); }
+extern "C" bool gta6rt_governor_stall_active(void) { return host::governor::g_stall_active.load(std::memory_order_relaxed); }

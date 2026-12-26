@@ -8,6 +8,11 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
 
 namespace rt::d3d12_xs {
 namespace {
@@ -197,6 +202,86 @@ int dxil_kind(std::span<const std::uint8_t> code) {
     return dxil.size() >= 4 ? dxil[2] | (dxil[3] << 8) : -1;
 }
 
+std::uint64_t fnv1a64(const void* data, std::size_t size) {
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    std::uint64_t h = 14695981039346656037ull ^ size;
+    for (std::size_t i = 0; i < size; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+std::shared_ptr<const std::vector<std::uint8_t>> intern_shader_blob(const void* data, std::size_t size) {
+    const std::uint64_t key = fnv1a64(data, size);
+    static std::mutex mu;
+    static std::unordered_map<std::uint64_t, std::vector<std::weak_ptr<const std::vector<std::uint8_t>>>> pool;
+    std::lock_guard lock(mu);
+    auto& bucket = pool[key];
+    for (auto it = bucket.begin(); it != bucket.end();) {
+        if (auto live = it->lock()) {
+            if (live->size() == size && std::memcmp(live->data(), data, size) == 0) return live;
+            ++it;
+        } else {
+            it = bucket.erase(it);
+        }
+    }
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    auto sp = std::make_shared<std::vector<std::uint8_t>>(bytes, bytes + size);
+    bucket.push_back(sp);
+    if (pool.size() > 8192) {
+        for (auto it = pool.begin(); it != pool.end();) {
+            std::erase_if(it->second, [](const auto& w) { return w.expired(); });
+            if (it->second.empty()) it = pool.erase(it);
+            else ++it;
+        }
+    }
+    return sp;
+}
+
+const char* intern_semantic_name(const char* name) {
+    if (!name) return nullptr;
+    static std::mutex mu;
+    static std::deque<std::string> storage;
+    static std::unordered_map<std::string_view, const char*> pool;
+    std::lock_guard lock(mu);
+    const std::string_view sv(name);
+    if (auto it = pool.find(sv); it != pool.end()) return it->second;
+    storage.emplace_back(sv);
+    const char* ptr = storage.back().c_str();
+    pool.emplace(storage.back(), ptr);
+    return ptr;
+}
+
+const D3D12_INPUT_ELEMENT_DESC* intern_input_elements(const D3D12_INPUT_ELEMENT_DESC* src, UINT count) {
+    std::vector<D3D12_INPUT_ELEMENT_DESC> norm(count);
+    std::memset(norm.data(), 0, norm.size() * sizeof(D3D12_INPUT_ELEMENT_DESC));
+    for (UINT i = 0; i < count; ++i) {
+        norm[i].SemanticName = intern_semantic_name(src[i].SemanticName);
+        norm[i].SemanticIndex = src[i].SemanticIndex;
+        norm[i].Format = src[i].Format;
+        norm[i].InputSlot = src[i].InputSlot;
+        norm[i].AlignedByteOffset = src[i].AlignedByteOffset;
+        norm[i].InputSlotClass = src[i].InputSlotClass;
+        norm[i].InstanceDataStepRate = src[i].InstanceDataStepRate;
+    }
+    const std::size_t bytes = norm.size() * sizeof(D3D12_INPUT_ELEMENT_DESC);
+    const std::uint64_t key = fnv1a64(norm.data(), bytes);
+    static std::mutex mu;
+    static std::deque<std::vector<D3D12_INPUT_ELEMENT_DESC>> storage;
+    static std::unordered_map<std::uint64_t, std::vector<const std::vector<D3D12_INPUT_ELEMENT_DESC>*>> pool;
+    std::lock_guard lock(mu);
+    auto& bucket = pool[key];
+    for (const auto* existing : bucket) {
+        if (existing->size() == count && std::memcmp(existing->data(), norm.data(), bytes) == 0)
+            return existing->data();
+    }
+    storage.push_back(std::move(norm));
+    const auto* ptr = &storage.back();
+    bucket.push_back(ptr);
+    return ptr->data();
+}
+
 }  // namespace
 
 void audit_pso_stream(const D3D12_PIPELINE_STATE_STREAM_DESC& desc, HRESULT hr, bool normalized) {
@@ -307,7 +392,9 @@ bool PsoStreamRecord::copy_pointed_data(std::size_t type, std::size_t payload_of
             if (code.pShaderBytecode && code.BytecodeLength) {
                 for (const auto& shader : payloads_->shaders)
                     if (shader->data() == code.pShaderBytecode && shader->size() == code.BytecodeLength) return true;
-                code.pShaderBytecode = own_blob(payloads_->blobs, code.pShaderBytecode, code.BytecodeLength);
+                auto shared = intern_shader_blob(code.pShaderBytecode, code.BytecodeLength);
+                code.pShaderBytecode = shared->data();
+                payloads_->shaders.push_back(std::move(shared));
                 std::memcpy(payload, &code, sizeof(code));
             }
             return true;
@@ -328,16 +415,7 @@ bool PsoStreamRecord::copy_pointed_data(std::size_t type, std::size_t payload_of
             D3D12_INPUT_LAYOUT_DESC layout{};
             std::memcpy(&layout, payload, sizeof(layout));
             if (!layout.pInputElementDescs || !layout.NumElements) return true;
-            const std::size_t bytes = layout.NumElements * sizeof(D3D12_INPUT_ELEMENT_DESC);
-            auto* elements = reinterpret_cast<D3D12_INPUT_ELEMENT_DESC*>(
-                const_cast<unsigned char*>(own_blob(payloads_->blobs, layout.pInputElementDescs, bytes)));
-            for (UINT i = 0; i < layout.NumElements; ++i) {
-                if (!elements[i].SemanticName) continue;
-                const std::size_t len = std::strlen(elements[i].SemanticName) + 1;
-                elements[i].SemanticName =
-                    reinterpret_cast<const char*>(own_blob(payloads_->blobs, elements[i].SemanticName, len));
-            }
-            layout.pInputElementDescs = elements;
+            layout.pInputElementDescs = intern_input_elements(layout.pInputElementDescs, layout.NumElements);
             std::memcpy(payload, &layout, sizeof(layout));
             return true;
         }

@@ -410,7 +410,23 @@ BOOL WINAPI w_LocalFileTimeToFileTime(const FILETIME* in, FILETIME* out) {
 
 ULONGLONG WINAPI w_GetTickCount64() { return gta6rt_time_monotonic_ns() / 1000000ull; }
 
+extern "C" bool gta6rt_governor_stall_active(void) __attribute__((weak));
+
 void WINAPI w_Sleep(DWORD ms) {
+    if (gta6rt_governor_stall_active && gta6rt_governor_stall_active()) {
+        thread_local int is_main = -1;
+        if (is_main < 0) {
+            char tname[64]{};
+            pthread_getname_np(pthread_self(), tname, sizeof(tname));
+            is_main = (std::strcmp(tname, "game main") == 0) ? 1 : 0;
+        }
+        if (is_main == 1) {
+            static std::atomic<int> sleep_logs{0};
+            if (sleep_logs.fetch_add(1, std::memory_order_relaxed) < 16) {
+                std::fprintf(stderr, "[sleep-stall] game main Sleep(ms=%u)\n", static_cast<unsigned>(ms));
+            }
+        }
+    }
     if (ms == 0) {
         gta6rt_thread_yield();
         return;
