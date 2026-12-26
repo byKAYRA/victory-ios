@@ -30,6 +30,10 @@ struct State {
     std::vector<std::uint64_t> readback;  // render targets of fullscreen draws (besides the presented source)
     std::uint64_t presented_source = 0;
     std::unordered_map<std::uint64_t, std::uint64_t> table_origin;  // translated table VA -> title VA
+    struct HeapRange {
+        std::uint64_t shader_va, bytes, console_va;
+    };
+    std::vector<HeapRange> heap_ranges;  // console descriptor heap shadow ranges (shader VA -> title CPU VA)
     std::unordered_map<std::uint64_t, std::pair<std::uint64_t, std::uint32_t>> cbv_origin;  // V# base -> location, size
 };
 
@@ -106,10 +110,26 @@ inline void note_table(std::uint64_t translated, std::uint64_t original) {
     m[translated] = original;
 }
 
+inline void note_heap_range(std::uint64_t shader_va, std::uint64_t bytes, std::uint64_t console_va) {
+    if (!bytes || shader_va == console_va) return;
+    std::lock_guard lock(state().mutex);
+    state().heap_ranges.push_back({shader_va, bytes, console_va});
+}
+
+inline void forget_heap_range(std::uint64_t console_va) {
+    std::lock_guard lock(state().mutex);
+    auto& r = state().heap_ranges;
+    for (std::size_t i = r.size(); i-- > 0;)
+        if (r[i].console_va == console_va) r.erase(r.begin() + static_cast<std::ptrdiff_t>(i));
+}
+
 inline std::uint64_t table_origin(std::uint64_t va) {
     std::lock_guard lock(state().mutex);
     const auto it = state().table_origin.find(va);
-    return it == state().table_origin.end() ? va : it->second;
+    if (it != state().table_origin.end()) return it->second;
+    for (const auto& r : state().heap_ranges)
+        if (va >= r.shader_va && va - r.shader_va < r.bytes) return r.console_va + (va - r.shader_va);
+    return va;
 }
 
 inline void note_cbv(std::uint64_t base, std::uint64_t location, std::uint32_t size) {
@@ -249,13 +269,18 @@ inline void poke_cb(const std::uint8_t* table_cpu) {
                          static_cast<unsigned long long>(location));
         return;
     }
+    std::uint32_t before[16]{};
+    const std::size_t copy_bytes = std::min<std::size_t>(sizeof before, static_cast<std::size_t>(hi - location));
+    std::memcpy(before, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(location)), copy_bytes);
     const float colour[4] = {1.0f, 0.5f, 0.25f, 1.0f};
     std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(location + 32)), colour, sizeof colour);
     static std::atomic<std::uint64_t> poked{0};
     const std::uint64_t n = ++poked;
-    if (n <= 4 || n % 600 == 0)
-        std::fprintf(stderr, "[rt] fsdraw: POKE #%llu: CB at title 0x%llx dwords 8..11 = 1.0 0.5 0.25 1.0\n",
-                     static_cast<unsigned long long>(n), static_cast<unsigned long long>(location));
+    if (n <= 8 || n % 600 == 0)
+        std::fprintf(stderr,
+                     "[rt] fsdraw: POKE #%llu: CB at title 0x%llx before [%s] -> dwords 8..11 = 1.0 0.5 0.25 1.0\n",
+                     static_cast<unsigned long long>(n), static_cast<unsigned long long>(location),
+                     hex_words(before, 16).c_str());
 }
 
 } // namespace leonida::fsdraw

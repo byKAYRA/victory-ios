@@ -820,7 +820,7 @@ void fex_mwaitx_thunk(gta6rt_guest_frame* f, void*) {
     const uint64_t streak = (prev_w == m.word)
         ? (g_fex_last_to_streak.fetch_add(1, std::memory_order_relaxed) + 1)
         : (g_fex_last_to_streak.store(1, std::memory_order_relaxed), 1);
-    if (streak == 10 || (streak % 1000) == 0)
+    if (streak >= 2 && (streak <= 10 || (streak % 100) == 0))
         gta6rt_isa_notify_wait_timeout(m.word, val, streak);
 }
 

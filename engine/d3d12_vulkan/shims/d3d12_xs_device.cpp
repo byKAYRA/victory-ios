@@ -1331,7 +1331,7 @@ std::uint64_t refresh_mirror(FenceMirror* m) {
 
 void wait_for_fence_progress(FenceMirror* mirror) {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-    constexpr LONGLONG kRewindPollInterval = -150 * 10'000;  // 150 ms on iOS (reduces idle threadpool wakes)
+    constexpr LONGLONG kRewindPollInterval = -50 * 10'000;  // 50 ms on iOS (keeps FenceMirror fresh)
 #else
     constexpr LONGLONG kRewindPollInterval = -10 * 10'000;  // 10 ms in relative 100 ns units
 #endif
@@ -1362,7 +1362,8 @@ void poll_fence_mirror_hook(std::uint64_t addr, std::uint64_t val, std::uint64_t
     if (hit) {
         const std::uint64_t cached = hit->completed;
         const std::uint64_t real = hit->fence->GetCompletedValue();
-        const bool log = (streak == 10 || streak == 1000 || streak == 5000 || streak % 10000 == 0 || real != cached);
+        const bool log = (streak == 2 || streak == 10 || streak == 100 || streak == 1000 ||
+                          (streak % 1000 == 0) || real != cached);
         if (log) {
             std::fprintf(stderr,
                          "[rt] d3d12_xs: fence slot 12 hot-poll addr=0x%llx wait_val=0x%llx cached=0x%llx real=0x%llx "
@@ -1404,7 +1405,7 @@ void note_mirror_run(TP_WAIT_RESULT result) {
                  static_cast<unsigned long long>(g_mirror_signals.exchange(0, std::memory_order_relaxed)),
                  static_cast<unsigned long long>(g_mirror_timeouts.exchange(0, std::memory_order_relaxed)),
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-                 "150 ms"
+                 "50 ms"
 #else
                  "10 ms"
 #endif
@@ -1414,10 +1415,11 @@ void note_mirror_run(TP_WAIT_RESULT result) {
 VOID CALLBACK on_fence_progress(PTP_CALLBACK_INSTANCE, PVOID context, PTP_WAIT, TP_WAIT_RESULT result) {
     auto* mirror = static_cast<FenceMirror*>(context);
     note_mirror_run(result);
+    const std::uint64_t prev = mirror->completed;
     const std::uint64_t value = refresh_mirror(mirror);
     g_mirror_last_val.store(value, std::memory_order_relaxed);
     if (value == ~std::uint64_t{0}) return;
-    if (result == WAIT_OBJECT_0) {
+    if (result == WAIT_OBJECT_0 || value != prev) {
         const HRESULT hr = mirror->fence->SetEventOnCompletion(value + 1, mirror->event);
         if (FAILED(hr) && !mirror->arm_failed.exchange(true, std::memory_order_relaxed))
             std::fprintf(stderr, "[rt] d3d12_xs: fence slot 12: SetEventOnCompletion failed (0x%08lX); the completed "

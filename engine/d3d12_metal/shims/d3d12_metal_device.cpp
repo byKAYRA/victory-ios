@@ -7129,7 +7129,10 @@ struct DeviceState {
                                             heap->input, std::size_t(bytes));
         }
         shader_va = heap->shader_va;
-        if (shader_va != console_va) console_heap_ranges().add(console_va, bytes, shader_va);
+        if (shader_va != console_va) {
+            console_heap_ranges().add(console_va, bytes, shader_va);
+            leonida::fsdraw::note_heap_range(shader_va, bytes, console_va);
+        }
         const bool imported = heap->imported;
         const VkDeviceSize guarded = heap->guard;
         {
@@ -7177,6 +7180,7 @@ struct DeviceState {
             std::erase_if(console_copy_ranges, [console_va](const auto& r) { return r.first == console_va; });
         }
         console_heap_ranges().remove(console_va);
+        leonida::fsdraw::forget_heap_range(console_va);
         heap->pages.reset();
         if (!heap->scratch) arena_release(heap->shader_va, heap->bytes + heap->guard, arena_descriptor_heap);
     }
