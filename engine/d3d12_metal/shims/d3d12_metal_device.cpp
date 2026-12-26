@@ -1865,8 +1865,22 @@ struct DeviceState {
     std::mutex pso_graveyard_mutex;  // leaf
     std::vector<std::pair<std::vector<std::pair<leonida::gpu::Fence*, std::uint64_t>>, std::vector<std::shared_ptr<void>>>>
         pso_graveyard;
+    struct HostWindowHolder {
+        DeviceState& device;
+        std::unique_ptr<leonida::gpu::Buffer> buffer;
+        std::uintptr_t base = 0;
+        std::uint64_t bytes = 0;
+        double made_at = 0;
+        HostWindowHolder(DeviceState& d, std::unique_ptr<leonida::gpu::Buffer> b, std::uintptr_t ba, std::uint64_t by,
+                         double t)
+            : device(d), buffer(std::move(b)), base(ba), bytes(by), made_at(t) {}
+        ~HostWindowHolder();
+    };
     std::mutex host_window_mutex;  // leaf
     std::map<std::uintptr_t, std::pair<std::uint64_t, double>> host_window_ranges;  // base -> (bytes, made at s)
+    std::map<std::uintptr_t, std::vector<std::weak_ptr<HostWindowHolder>>> host_window_holders;
+    std::atomic<std::uint64_t> host_window_reused{0};
+    std::atomic<std::uint64_t> host_window_unique{0};
     std::atomic<std::uint64_t> uploads{0}, upload_bytes{0}, zeroed_textures{0};
     leonida::metal_rt_alias::Pool rt_alias;  // slot-133 render targets on shared title pages
 
@@ -8315,6 +8329,32 @@ struct DeviceState {
     }
 };
 
+inline DeviceState::HostWindowHolder::~HostWindowHolder() {
+    device.idle_uploads();
+    device.host_imports.fetch_sub(1, std::memory_order_relaxed);
+    device.host_window_unique.fetch_sub(1, std::memory_order_relaxed);
+    {
+        std::lock_guard lock(device.host_window_mutex);
+        auto it = device.host_window_holders.find(base);
+        std::uint64_t max_bytes = 0;
+        double oldest_t = 0;
+        if (it != device.host_window_holders.end()) {
+            std::erase_if(it->second, [](const std::weak_ptr<HostWindowHolder>& w) { return w.expired(); });
+            for (const auto& w : it->second) {
+                if (auto sp = w.lock(); sp && sp->bytes > max_bytes) {
+                    max_bytes = sp->bytes;
+                    oldest_t = sp->made_at;
+                }
+            }
+            if (it->second.empty()) device.host_window_holders.erase(it);
+        }
+        if (max_bytes) device.host_window_ranges[base] = {max_bytes, oldest_t};
+        else device.host_window_ranges.erase(base);
+    }
+    leonida::metal_ledger::remove_imported(bytes);
+    device.retire_window_buffer(std::move(buffer));
+}
+
 // The Vulkan format for a texture this layer can create, with the D24 fallback; VK_FORMAT_UNDEFINED, after a log
 // line, when it cannot. Committed and placed textures share it so both refuse the same formats for the same reason.
 Format texture_format(const DeviceState& device, const D3D12_RESOURCE_DESC& desc) {
@@ -8930,18 +8970,7 @@ public:
         if (aliased_) leonida::title_va_aliases().remove(va_, title_alias_);
         device_.context->remove_resource(id());
         if (shadow_) device_.remove_shadow(shadow_);
-        if (host_buffer_) {
-            // The title may free its pages right after it releases the resource: what was submitted is waited for,
-            // so no command buffer reads the window after.
-            device_.idle_uploads();
-            device_.host_imports.fetch_sub(1, std::memory_order_relaxed);
-            {
-                std::lock_guard lock(device_.host_window_mutex);
-                device_.host_window_ranges.erase(host_window_base_);
-            }
-            leonida::metal_ledger::remove_imported(host_window_bytes_);
-            device_.retire_window_buffer(std::move(host_buffer_));
-        }
+        host_buffer_.reset();
         if (in_arena_) device_.arena_release(arena_offset_, desc_.Width, DeviceState::arena_buffer);
         if (external_buffer_) device_.external_release(external_buffer_, external_offset_, external_bytes_);
         if (ledger_bytes_) leonida::metal_ledger::remove(ledger_, ledger_bytes_);
@@ -9062,7 +9091,7 @@ public:
         return old->size();
     }
     bool sparse_image() const { return false; }
-    leonida::gpu::Buffer* buffer() const { return host_buffer_ ? host_buffer_.get() : nullptr; }
+    leonida::gpu::Buffer* buffer() const { return host_buffer_ && host_buffer_->buffer ? host_buffer_->buffer.get() : nullptr; }
     const D3D12_RESOURCE_DESC& desc() const { return desc_; }
     bool rgba4_render_backing() const { return false; }
     VkFormat format() const { return format_; }  // of the image
@@ -9245,35 +9274,80 @@ public:
                 return E_NOTIMPL;
             at = reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize - base;
         }
-        leonida::gpu::HostBufferDesc d;
-        d.cpu = reinterpret_cast<void*>(base);
-        d.size = bytes;
-        d.label = "slot-133 window";
-        std::string error;
-        host_buffer_ = device_.gpu->create_host_buffer(d, &error);
-        if (!host_buffer_) {
-            if (first_diagnostic("Metal refused a slot-133 window", 0))
-                std::fprintf(stderr, "[rt] d3d12-metal: Metal refused a slot-133 window over the title's pages (%s); "
-                                     "shadow copies instead\n", error.c_str());
-            return E_NOTIMPL;
-        }
-        device_.host_imports.fetch_add(1, std::memory_order_relaxed);
-        host_window_bytes_ = bytes;
-        host_window_base_ = base;
-        {
+        const std::uint64_t end = base + bytes;
+        static const bool dedup_windows = [] {
+            const char* v = std::getenv("LEONIDA_SLOT133_DEDUP");
+            return !v || std::strcmp(v, "0") != 0;
+        }();
+        auto find_covering = [&]() -> std::shared_ptr<DeviceState::HostWindowHolder> {
+            auto it = device_.host_window_holders.upper_bound(base);
+            int steps = 0;
+            while (it != device_.host_window_holders.begin()) {
+                --it;
+                std::erase_if(it->second, [](const std::weak_ptr<DeviceState::HostWindowHolder>& w) { return w.expired(); });
+                for (const auto& w : it->second) {
+                    if (auto sp = w.lock(); sp && sp->base <= base && end <= sp->base + sp->bytes) return sp;
+                }
+                if (++steps >= 64) break;
+            }
+            return nullptr;
+        };
+        if (dedup_windows) {
             std::lock_guard lock(device_.host_window_mutex);
-            device_.host_window_ranges[base] = {bytes, leonida::run_counters::process_age_s()};
+            if (auto existing = find_covering()) {
+                host_buffer_ = std::move(existing);
+                device_.host_window_reused.fetch_add(1, std::memory_order_relaxed);
+            }
         }
-        leonida::metal_ledger::add_imported(bytes);
+        if (!host_buffer_) {
+            leonida::gpu::HostBufferDesc d;
+            d.cpu = reinterpret_cast<void*>(base);
+            d.size = bytes;
+            d.label = "slot-133 window";
+            std::string error;
+            auto raw_buffer = device_.gpu->create_host_buffer(d, &error);
+            if (!raw_buffer) {
+                if (first_diagnostic("Metal refused a slot-133 window", 0))
+                    std::fprintf(stderr, "[rt] d3d12-metal: Metal refused a slot-133 window over the title's pages (%s); "
+                                         "shadow copies instead\n", error.c_str());
+                return E_NOTIMPL;
+            }
+            const double now_s = leonida::run_counters::process_age_s();
+            bool winner = true;
+            {
+                std::lock_guard lock(device_.host_window_mutex);
+                if (dedup_windows) {
+                    if (auto existing = find_covering()) {
+                        host_buffer_ = std::move(existing);
+                        device_.host_window_reused.fetch_add(1, std::memory_order_relaxed);
+                        winner = false;
+                    }
+                }
+                if (winner) {
+                    auto holder = std::make_shared<DeviceState::HostWindowHolder>(device_, std::move(raw_buffer), base,
+                                                                                  bytes, now_s);
+                    device_.host_window_holders[base].push_back(holder);
+                    auto& range = device_.host_window_ranges[base];
+                    if (bytes >= range.first) range = {bytes, now_s};
+                    host_buffer_ = std::move(holder);
+                }
+            }
+            if (winner) {
+                device_.host_imports.fetch_add(1, std::memory_order_relaxed);
+                device_.host_window_unique.fetch_add(1, std::memory_order_relaxed);
+                leonida::metal_ledger::add_imported(bytes);
+            }
+        }
+        const std::uint64_t shared_offset = start - host_buffer_->base;
         mapped_ = address;
         va_ = start;
         leonida::MetalBinding binding{};
-        binding.buffer = host_buffer_.get();
-        binding.buffer_offset = offset;
+        binding.buffer = host_buffer_->buffer.get();
+        binding.buffer_offset = shared_offset;
         binding.size = desc_.Width;
         binding.host = static_cast<const std::uint8_t*>(address);
         binding.va = va_;
-        const std::uint64_t gpu_address = host_buffer_->host_gpu_address() + offset;
+        const std::uint64_t gpu_address = host_buffer_->buffer->host_gpu_address() + shared_offset;
         index_shader_backing(gpu_address);
         device_.context->add_resource(id(), binding);
         alias_title_va(gpu_address - device_.arena.address);
@@ -10126,8 +10200,6 @@ private:
     mutable std::atomic<std::uint32_t> tsharp_base_{~0u};
     std::shared_ptr<leonida::gpu::Texture> rebase_texture_;  // begin_rebase .. finish_rebase
     std::uint32_t rebase_base_ = 0;
-    std::uint64_t host_window_bytes_ = 0;
-    std::uintptr_t host_window_base_ = 0;
     const leonida::gpu::Buffer* external_buffer_ = nullptr;  // a range of an external block (arena full)
     std::uint64_t external_offset_ = 0, external_bytes_ = 0;
     bool in_place_ = false;
@@ -10137,7 +10209,7 @@ private:
     D3D12_HEAP_PROPERTIES heap_;
     D3D12_HEAP_FLAGS heap_flags_;
     std::shared_ptr<leonida::gpu::Texture> texture_;
-    std::unique_ptr<leonida::gpu::Buffer> host_buffer_;
+    std::shared_ptr<DeviceState::HostWindowHolder> host_buffer_;
     bool shared_ = false;
     void* mapped_ = nullptr;
     VkFormat format_ = VK_FORMAT_UNDEFINED;
@@ -15547,6 +15619,14 @@ public:
         add("psos live", (long long)live_pipeline_state_count.load(std::memory_order_relaxed));
         add("psos refused", (long long)refused_pipeline_state_count.load(std::memory_order_relaxed));
         {
+            std::unique_lock lock(refused_pipeline_mutex_, std::try_to_lock);
+            add("refused cache", lock.owns_lock() ? (long long)refused_pipelines_.size() : -1);
+        }
+        add("host win unique", (long long)state_.host_window_unique.load(std::memory_order_relaxed));
+        add("host win reused", (long long)state_.host_window_reused.load(std::memory_order_relaxed));
+        add("sizeof pso", (long long)sizeof(PipelineState));
+        add("sizeof mgp", (long long)sizeof(leonida::MetalGraphicsPipeline));
+        {
             std::unique_lock lock(native_pipeline_mutex_, std::try_to_lock);
             add("native pso cache", lock.owns_lock() ? (long long)native_pipelines_.size() : -1);
         }
@@ -15775,6 +15855,11 @@ public:
             std::erase(live_devices, &state_);
         }
         leonida::value_sink::clear_arena(&state_);
+        {
+            std::lock_guard lock(refused_pipeline_mutex_);
+            for (auto& [k, p] : refused_pipelines_) rt::com_thunk::host_release(p);
+            refused_pipelines_.clear();
+        }
         raw_images_.clear();
         geometry_refresher_.reset();
         title_filler_.reset();
@@ -19800,6 +19885,24 @@ public:
         return call.finish(create_graphics_pipeline_state(desc, riid, out));
     }
     HRESULT refused_pipeline_state(bool compute, const std::string& reason, REFIID riid, void** out) {
+        static const bool share_refused = [] {
+            const char* v = std::getenv("GTA6RT_METAL_SHARE_REFUSED_PSO");
+            return !v || std::strcmp(v, "0") != 0;
+        }();
+        if (share_refused) {
+            std::lock_guard lock(refused_pipeline_mutex_);
+            const std::string key = (compute ? "c:" : "g:") + reason;
+            if (auto it = refused_pipelines_.find(key); it != refused_pipelines_.end()) {
+                it->second->AddRef();
+                return hand_out(it->second, riid, out);
+            }
+            auto* pipeline = new PipelineState(state_);
+            pipeline->attach_device(identity());
+            pipeline->make_refused(compute, reason);
+            pipeline->AddRef();  // cache owns 1 ref so placeholder survives title Release()
+            refused_pipelines_.emplace(key, pipeline);
+            return hand_out(pipeline, riid, out);
+        }
         auto* pipeline = new PipelineState(state_);
         pipeline->attach_device(identity());
         pipeline->make_refused(compute, reason);
@@ -23019,6 +23122,8 @@ private:
     std::unordered_set<std::string> verified_programs_;
     std::mutex native_pipeline_mutex_;
     std::unordered_map<std::string, std::weak_ptr<PipelineState>> native_pipelines_;
+    std::mutex refused_pipeline_mutex_;
+    std::unordered_map<std::string, PipelineState*> refused_pipelines_;
     DeviceState state_;
     struct RawImage {
         std::unique_ptr<Resource> resource;

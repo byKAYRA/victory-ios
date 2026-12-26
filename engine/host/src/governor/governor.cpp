@@ -6,6 +6,7 @@
 #include <gta6rt_hud/stats.h>
 
 #include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <mach/mach.h>
@@ -660,6 +661,118 @@ void breath_note(const std::string& text) {
     breath_flush_locked();
 }
 
+void dump_active_threads(std::string& out_breath) {
+#if defined(__APPLE__)
+    struct ThrSnap {
+        int cpu = 0;
+        int state = 0;
+        int sleep_s = 0;
+        uint64_t usr_ms = 0;
+        uint64_t sys_ms = 0;
+        uint64_t pc = 0;
+        uint64_t lr = 0;
+        char name[32] = {};
+    };
+    static ThrSnap snaps[256];
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS || !threads) return;
+    const mach_port_t self = mach_thread_self();
+    size_t n = 0, running = 0, waiting = 0, unint = 0, stopped = 0;
+    for (mach_msg_type_number_t i = 0; i < count; ++i) {
+        if (threads[i] == self) continue;
+        thread_basic_info_data_t bi{};
+        mach_msg_type_number_t bi_count = THREAD_BASIC_INFO_COUNT;
+        if (thread_info(threads[i], THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&bi), &bi_count) != KERN_SUCCESS)
+            continue;
+        if (bi.run_state == TH_STATE_RUNNING) ++running;
+        else if (bi.run_state == TH_STATE_WAITING) ++waiting;
+        else if (bi.run_state == TH_STATE_UNINTERRUPTIBLE) ++unint;
+        else if (bi.run_state == TH_STATE_STOPPED) ++stopped;
+        if (n >= 256) continue;
+        ThrSnap& s = snaps[n++];
+        s = ThrSnap{};
+        s.cpu = bi.cpu_usage;
+        s.state = bi.run_state;
+        s.sleep_s = bi.sleep_time;
+        s.usr_ms = uint64_t(bi.user_time.seconds) * 1000ull + uint64_t(bi.user_time.microseconds) / 1000ull;
+        s.sys_ms = uint64_t(bi.system_time.seconds) * 1000ull + uint64_t(bi.system_time.microseconds) / 1000ull;
+        if (pthread_t pt = pthread_from_mach_thread_np(threads[i])) pthread_getname_np(pt, s.name, sizeof s.name);
+#if defined(__aarch64__)
+        arm_thread_state64_t ts{};
+        mach_msg_type_number_t ts_count = ARM_THREAD_STATE64_COUNT;
+        if (thread_get_state(threads[i], ARM_THREAD_STATE64, reinterpret_cast<thread_state_t>(&ts), &ts_count) == KERN_SUCCESS) {
+            s.pc = arm_thread_state64_get_pc(ts);
+            s.lr = arm_thread_state64_get_lr(ts);
+        }
+#endif
+    }
+    for (mach_msg_type_number_t i = 0; i < count; ++i) mach_port_deallocate(mach_task_self(), threads[i]);
+    vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads), count * sizeof(thread_act_t));
+    mach_port_deallocate(mach_task_self(), self);
+    std::sort(snaps, snaps + n, [](const ThrSnap& a, const ThrSnap& b) {
+        const bool ar = a.state == TH_STATE_RUNNING || a.state == TH_STATE_UNINTERRUPTIBLE;
+        const bool br = b.state == TH_STATE_RUNNING || b.state == TH_STATE_UNINTERRUPTIBLE;
+        if (ar != br) return ar > br;
+        if (a.cpu != b.cpu) return a.cpu > b.cpu;
+        return (a.usr_ms + a.sys_ms) > (b.usr_ms + b.sys_ms);
+    });
+    auto state_ch = [](int st) -> const char* {
+        switch (st) {
+        case TH_STATE_RUNNING: return "R";
+        case TH_STATE_WAITING: return "W";
+        case TH_STATE_UNINTERRUPTIBLE: return "U";
+        case TH_STATE_STOPPED: return "S";
+        case TH_STATE_HALTED: return "H";
+        default: return "?";
+        }
+    };
+    auto fmt_addr = [](uint64_t addr, char* out, size_t cap) {
+        if (!addr) {
+            std::snprintf(out, cap, "0x0");
+            return;
+        }
+        if (g_exe_base && addr >= g_exe_base && addr < g_exe_base + 0x10000000ull) {
+            std::snprintf(out, cap, "exe+0x%llx", static_cast<unsigned long long>(addr - g_exe_base));
+            return;
+        }
+        Dl_info info{};
+        if (dladdr(reinterpret_cast<const void*>(addr), &info) && info.dli_fname) {
+            const char* slash = std::strrchr(info.dli_fname, '/');
+            const char* base = slash ? slash + 1 : info.dli_fname;
+            if (info.dli_sname) {
+                std::snprintf(out, cap, "%s!%s+0x%llx", base, info.dli_sname,
+                              static_cast<unsigned long long>(addr - reinterpret_cast<uintptr_t>(info.dli_saddr)));
+            } else {
+                std::snprintf(out, cap, "%s+0x%llx", base,
+                              static_cast<unsigned long long>(addr - reinterpret_cast<uintptr_t>(info.dli_fbase)));
+            }
+            return;
+        }
+        std::snprintf(out, cap, "0x%llx", static_cast<unsigned long long>(addr));
+    };
+    std::fprintf(stderr, "  threads: total=%zu running=%zu waiting=%zu unint=%zu stopped=%zu\n", n, running, waiting,
+                 unint, stopped);
+    out_breath = "thr R=" + std::to_string(running) + " U=" + std::to_string(unint) + " W=" + std::to_string(waiting);
+    const size_t show = std::min<size_t>(n, 14);
+    for (size_t i = 0; i < show; ++i) {
+        const ThrSnap& s = snaps[i];
+        char pc_s[128], lr_s[128];
+        fmt_addr(s.pc, pc_s, sizeof pc_s);
+        fmt_addr(s.lr, lr_s, sizeof lr_s);
+        std::fprintf(stderr, "  thr[%zu]: %s cpu=%.1f%% usr=%llums sys=%llums slp=%ds name=\"%s\" pc=%s lr=%s\n", i,
+                     state_ch(s.state), double(s.cpu) / 10.0, static_cast<unsigned long long>(s.usr_ms),
+                     static_cast<unsigned long long>(s.sys_ms), s.sleep_s, s.name[0] ? s.name : "-", pc_s, lr_s);
+        if (i < 4) {
+            out_breath += " | " + std::string(state_ch(s.state)) + " " +
+                          (s.name[0] ? std::string(s.name) : std::string("-")) + " " + pc_s;
+        }
+    }
+#else
+    (void)out_breath;
+#endif
+}
+
 void breath_thread() {
     pthread_setname_np("gta6rt-breath");
     pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
@@ -714,8 +827,11 @@ void breath_thread() {
             const size_t n = gta6rt_os_dump_waits(buf, sizeof buf, 2000);
             std::fprintf(stderr, "[gov] [stall] no present for %.0fs (presents %" PRIu64 ", stage \"%s\"); %zu thread(s) blocked >= 2 s:\n%s%s",
                          t - last_change_t, presents, stage.c_str(), n, d3d_buf, buf);
+            std::string thr_summary;
+            dump_active_threads(thr_summary);
             breath_note("[stall] no present for " + std::to_string(int(t - last_change_t)) + "s, " + std::to_string(n) +
-                        " thread(s) blocked >= 2s" + (d3d_buf[0] ? std::string(" | ") + d3d_buf : std::string(" (details in engine.log)")));
+                        " thread(s) blocked >= 2s" + (d3d_buf[0] ? std::string(" | ") + d3d_buf : std::string(" (details in engine.log)")) +
+                        (thr_summary.empty() ? std::string() : std::string(" | ") + thr_summary));
         }
     }
 }
