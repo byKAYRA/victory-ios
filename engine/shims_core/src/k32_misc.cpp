@@ -26,6 +26,7 @@
 #include <string>
 #include <thread>
 
+#include <gta6rt/isa.h>
 #include <gta6rt/os.h>
 
 #include "file_system.h"
@@ -422,8 +423,38 @@ void WINAPI w_Sleep(DWORD ms) {
         }
         if (is_main == 1) {
             static std::atomic<int> sleep_logs{0};
-            if (sleep_logs.fetch_add(1, std::memory_order_relaxed) < 16) {
-                std::fprintf(stderr, "[sleep-stall] game main Sleep(ms=%u)\n", static_cast<unsigned>(ms));
+            if (sleep_logs.fetch_add(1, std::memory_order_relaxed) < 8) {
+                gta6rt_x64_context ctx{};
+                if (gta6rt_isa_capture_guest_context(&ctx) == GTA6RT_OK) {
+                    auto fmt_exe = [](uint64_t a, char* buf, size_t cap) {
+                        if (a >= 0x140000000ull && a < 0x14b100000ull)
+                            std::snprintf(buf, cap, "exe+0x%llx", static_cast<unsigned long long>(a - 0x140000000ull));
+                        else
+                            std::snprintf(buf, cap, "0x%llx", static_cast<unsigned long long>(a));
+                    };
+                    char rip_s[48];
+                    fmt_exe(ctx.rip, rip_s, sizeof(rip_s));
+                    char bt[512]{};
+                    size_t pos = 0;
+                    int found = 0;
+                    if (ctx.rsp >= 0x10000000ull && (ctx.rsp & 7) == 0) {
+                        const auto* sp = reinterpret_cast<const uint64_t*>(ctx.rsp);
+                        for (size_t i = 0; i < 96 && found < 8; ++i) {
+                            const uint64_t val = sp[i];
+                            if (val >= 0x140000000ull && val < 0x14b100000ull) {
+                                const int n = std::snprintf(bt + pos, sizeof(bt) - pos, "%s+0x%llx",
+                                                            found ? " <- " : "",
+                                                            static_cast<unsigned long long>(val - 0x140000000ull));
+                                if (n > 0 && pos + static_cast<size_t>(n) < sizeof(bt)) pos += static_cast<size_t>(n);
+                                ++found;
+                            }
+                        }
+                    }
+                    std::fprintf(stderr, "[sleep-stall] game main Sleep(ms=%u) rip=%s rsp=0x%llx bt=[%s]\n",
+                                 static_cast<unsigned>(ms), rip_s, static_cast<unsigned long long>(ctx.rsp), bt);
+                } else {
+                    std::fprintf(stderr, "[sleep-stall] game main Sleep(ms=%u)\n", static_cast<unsigned>(ms));
+                }
             }
         }
     }
