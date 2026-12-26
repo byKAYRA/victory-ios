@@ -248,10 +248,12 @@ inline void poke_cb(const std::uint8_t* table_cpu) {
     std::uint32_t w[4];
     std::memcpy(w, table_cpu, sizeof w);
     if (!(w[0] | w[1] | w[2] | w[3])) return;
-    if ((w[3] >> 30) || w[2] < 48) {
+    const std::uint32_t stride = (w[1] >> 16) & 0x3FFFu;
+    const std::uint64_t total_bytes = stride ? std::uint64_t(w[2]) * stride : std::uint64_t(w[2]);
+    if ((w[3] >> 30) || total_bytes < 48) {
         if (skips.fetch_add(1, std::memory_order_relaxed) < 4)
-            std::fprintf(stderr, "[rt] fsdraw: POKE skip slot0 [%08x %08x %08x %08x] (type=%u bytes=%u)\n",
-                         w[0], w[1], w[2], w[3], w[3] >> 30, w[2]);
+            std::fprintf(stderr, "[rt] fsdraw: POKE skip slot0 [%08x %08x %08x %08x] (type=%u stride=%u records=%u bytes=%llu)\n",
+                         w[0], w[1], w[2], w[3], w[3] >> 30, stride, w[2], static_cast<unsigned long long>(total_bytes));
         return;
     }
     const std::uint64_t base = std::uint64_t(w[0]) | (std::uint64_t(w[1] & 0xFFFFu) << 32);

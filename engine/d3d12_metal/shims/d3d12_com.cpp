@@ -2098,8 +2098,8 @@ private:
                 for (const auto& [shader_va, slots] : tables_) {
                     const std::uint64_t va = leonida::fsdraw::table_origin(shader_va);
                     const std::uint64_t end = cbv_srv_uav_base_ + std::uint64_t(heap_desc.NumDescriptors) * 32;
-                    const bool in_heap = heap_cpu && va >= cbv_srv_uav_base_ && va + 32 <= end;
-                    const auto* cpu = in_heap ? reinterpret_cast<const std::uint8_t*>(heap_cpu + (va - cbv_srv_uav_base_))
+                    const bool in_heap = heap_cpu && shader_va >= cbv_srv_uav_base_ && shader_va + 32 <= end;
+                    const auto* cpu = in_heap ? reinterpret_cast<const std::uint8_t*>(heap_cpu + (shader_va - cbv_srv_uav_base_))
                                               : nullptr;
                     const bool console = heap_cpu == std::uintptr_t(cbv_srv_uav_base_);
                     if (shader_va != va)
