@@ -16,10 +16,9 @@
 
 namespace FEXCore::CPU {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-// 64 MiB fits in low VA at startup on iPhone 13 (verified at 0x12d6d4000) and avoids early rollover.
-static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 64;
-// Keep iOS rollover bounded inside the 4 GiB RAM Jetsam budget and reserved low-VA slots.
-static constexpr size_t MAX_CODE_SIZE = 1024 * 1024 * 64;
+// Keep iOS JIT pools compact (16 MiB initial, 32 MiB rollover) inside the 4 GiB Jetsam budget.
+static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 16;
+static constexpr size_t MAX_CODE_SIZE = 1024 * 1024 * 32;
 #else
 static constexpr size_t INITIAL_CODE_SIZE = 1024 * 1024 * 16;
 // We don't want to move above 128MB atm because that means we will have to encode longer jumps

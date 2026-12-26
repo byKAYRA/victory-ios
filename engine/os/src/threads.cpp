@@ -438,11 +438,46 @@ gta6rt_status gta6rt_thread_set_priority(gta6rt_thread* t, int win32_priority) {
     return GTA6RT_OK;
 }
 
-void gta6rt_thread_yield(void) { sched_yield(); }
+static void adaptive_yield() {
+    static const long backoff_ns = [] {
+        const char* v = std::getenv("GTA6RT_YIELD_BACKOFF_US");
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+        long us = (v && *v) ? std::strtol(v, nullptr, 10) : 100;
+#else
+        long us = (v && *v) ? std::strtol(v, nullptr, 10) : 0;
+#endif
+        return us > 0 ? us * 1000L : 0L;
+    }();
+    if (!backoff_ns) {
+        sched_yield();
+        return;
+    }
+    struct timespec now_ts{};
+    clock_gettime(CLOCK_MONOTONIC, &now_ts);
+    const uint64_t now = uint64_t(now_ts.tv_sec) * 1000000000ull + uint64_t(now_ts.tv_nsec);
+    thread_local uint64_t last_ns = 0;
+    thread_local uint32_t streak = 0;
+    if (last_ns && now > last_ns && (now - last_ns) < 200000ull) {
+        if (++streak >= 8) {
+            long ns = backoff_ns;
+            if (streak > 64) ns = std::min<long>(backoff_ns * 3, 500000L);
+            struct timespec ts = {0, ns};
+            nanosleep(&ts, nullptr);
+            last_ns = now + uint64_t(ns);
+            return;
+        }
+    } else {
+        streak = 0;
+    }
+    last_ns = now;
+    sched_yield();
+}
+
+void gta6rt_thread_yield(void) { adaptive_yield(); }
 
 void gta6rt_sleep_ns(uint64_t ns) {
     if (ns == 0) {
-        sched_yield();
+        adaptive_yield();
         return;
     }
     if (ns == GTA6RT_WAIT_INFINITE) {
@@ -741,7 +776,7 @@ BOOL WINAPI SetThreadContext(HANDLE, const CONTEXT*) {
 }
 
 BOOL WINAPI SwitchToThread(void) {
-    sched_yield();
+    adaptive_yield();
     return TRUE;
 }
 

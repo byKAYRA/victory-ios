@@ -1871,9 +1871,10 @@ struct DeviceState {
         std::uintptr_t base = 0;
         std::uint64_t bytes = 0;
         double made_at = 0;
+        bool encoder_resource = false;
         HostWindowHolder(DeviceState& d, std::unique_ptr<leonida::gpu::Buffer> b, std::uintptr_t ba, std::uint64_t by,
-                         double t)
-            : device(d), buffer(std::move(b)), base(ba), bytes(by), made_at(t) {}
+                         double t, bool enc)
+            : device(d), buffer(std::move(b)), base(ba), bytes(by), made_at(t), encoder_resource(enc) {}
         ~HostWindowHolder();
     };
     std::mutex host_window_mutex;  // leaf
@@ -8352,6 +8353,7 @@ inline DeviceState::HostWindowHolder::~HostWindowHolder() {
         else device.host_window_ranges.erase(base);
     }
     leonida::metal_ledger::remove_imported(bytes);
+    if (encoder_resource && buffer) gta6rt::metal::set_encoder_resource(device.gpu.get(), buffer.get(), false);
     device.retire_window_buffer(std::move(buffer));
 }
 
@@ -9299,11 +9301,20 @@ public:
                 device_.host_window_reused.fetch_add(1, std::memory_order_relaxed);
             }
         }
+        static const bool lazy_resident = [] {
+            const char* v = std::getenv("LEONIDA_SLOT133_LAZY_RESIDENT");
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            return !v || std::strcmp(v, "0") != 0;
+#else
+            return v && std::strcmp(v, "1") == 0;
+#endif
+        }();
         if (!host_buffer_) {
             leonida::gpu::HostBufferDesc d;
             d.cpu = reinterpret_cast<void*>(base);
             d.size = bytes;
             d.label = "slot-133 window";
+            d.resident = !lazy_resident;
             std::string error;
             auto raw_buffer = device_.gpu->create_host_buffer(d, &error);
             if (!raw_buffer) {
@@ -9324,8 +9335,9 @@ public:
                     }
                 }
                 if (winner) {
+                    if (lazy_resident) gta6rt::metal::set_encoder_resource(device_.gpu.get(), raw_buffer.get(), true);
                     auto holder = std::make_shared<DeviceState::HostWindowHolder>(device_, std::move(raw_buffer), base,
-                                                                                  bytes, now_s);
+                                                                                  bytes, now_s, lazy_resident);
                     device_.host_window_holders[base].push_back(holder);
                     auto& range = device_.host_window_ranges[base];
                     if (bytes >= range.first) range = {bytes, now_s};
@@ -9504,10 +9516,19 @@ public:
             return v && std::strcmp(v, "1") == 0;
 #endif
         }();
+        static const bool defer_committed_rt = [] {
+            const char* v = std::getenv("GTA6RT_METAL_DEFER_COMMITTED_RT");
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            return !v || std::strcmp(v, "0") != 0;
+#else
+            return v && std::strcmp(v, "1") == 0;
+#endif
+        }();
         const bool defer = (defer_titles && shared_ &&
                             (origin == TitleImageOrigin::placed || origin == TitleImageOrigin::pending_stream ||
                              (defer_streamed && origin == TitleImageOrigin::streamed))) ||
-                           (alias_candidate && leonida::metal_rt_alias::enabled());
+                           (alias_candidate && leonida::metal_rt_alias::enabled()) ||
+                           (defer_committed_rt && origin == TitleImageOrigin::ordinary && gpu_written && !cpu_visible());
         if (defer) {
             deferred_desc_ = d;
             deferred_label_ = d.label;
@@ -10039,6 +10060,13 @@ private:
         texture_ = std::shared_ptr<leonida::gpu::Texture>(std::move(t));
         ledger_bytes_ = texture_->size();
         leonida::metal_ledger::add(ledger_, ledger_bytes_);
+        if ((desc_.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL |
+                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) &&
+            !(heap_flags_ & D3D12_HEAP_FLAG_CREATE_NOT_ZEROED)) {
+            binding_.texture = texture_.get();
+            device_.zero_texture(texture_.get(), binding_);
+            device_.idle_uploads();
+        }
         return true;
     }
 
@@ -19101,15 +19129,16 @@ private:
                 skipped += (skipped.empty() ? "" : ", ") + why + " " + std::to_string(n);
             std::fprintf(stderr,
                          "[rt] d3d12-metal: title textures streamed in part: %llu made, %llu grown, %llu with fewer "
-                         "levels now (%llu of %llu levels), %llu resident but not made; Metal textures %.1f MiB of %.0f "
-                         "(GTA6RT_METAL_TITLE_BACK_MB), %llu refused past it (%.1f MiB); T#-made textures %llu (swizzle "
-                         "mode:count %s; %.1f MiB of title bytes, %llu replaced by another shape), not made: %s\n",
+                         "levels now (%llu of %llu levels), %llu resident but not made; partial %.1f MiB of %.0f, "
+                         "full %.1f MiB (%llu refused past GTA6RT_METAL_TITLE_BACK_MB, %.1f MiB); T#-made textures %llu "
+                         "(swizzle mode:count %s; %.1f MiB of title bytes, %llu replaced by another shape), not made: %s\n",
                          static_cast<unsigned long long>(partial_made_), static_cast<unsigned long long>(partial_rebased_),
                          static_cast<unsigned long long>(partial_now), static_cast<unsigned long long>(levels_held),
                          static_cast<unsigned long long>(levels_all), static_cast<unsigned long long>(partial_waiting),
                          double(partial_back_bytes_) / 1048576.0, double(partial_budget()) / 1048576.0,
-                         static_cast<unsigned long long>(title_back_refused_), double(title_back_refused_bytes_) / 1048576.0,
-                         static_cast<unsigned long long>(orphan_made_), modes.c_str(), double(orphan_bytes_) / 1048576.0,
+                         double(title_back_bytes_) / 1048576.0, static_cast<unsigned long long>(title_back_refused_),
+                         double(title_back_refused_bytes_) / 1048576.0, static_cast<unsigned long long>(orphan_made_),
+                         modes.c_str(), double(orphan_bytes_) / 1048576.0,
                          static_cast<unsigned long long>(orphan_replaced_), skipped.c_str());
         }
         if (tsharp_rules::any_counted())
