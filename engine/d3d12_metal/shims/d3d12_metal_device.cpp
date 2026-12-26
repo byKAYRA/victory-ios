@@ -11004,6 +11004,7 @@ HRESULT parse_pipeline_stream(const D3D12_PIPELINE_STATE_STREAM_DESC& desc, Pipe
 // A pipeline state, compute (create_compute) or graphics (create_graphics): each shader is found by the SHA-256 of
 // its FSSM program in the translator's index, and the FSSM blob is copied into the arena as the shader's code base.
 std::atomic<long> live_pipeline_state_count{0};  // live_pipeline_states()
+std::atomic<long> refused_pipeline_state_count{0};
 
 class PipelineState final
     : public Child<PipelineState, XboxPipelineStateStubs, ID3D12Object, ID3D12DeviceChild, ID3D12Pageable,
@@ -11039,6 +11040,7 @@ public:
         if (registered_) gta6rt::pcache::forget(this);
         unregister();
         if (cold_ && cold_->code_bytes) device_.arena_release(cold_->code_base, cold_->code_bytes, DeviceState::arena_shader);
+        if (is_refused_) --refused_pipeline_state_count;
         --live_pipeline_state_count;
     }
 
@@ -11087,6 +11089,8 @@ public:
             device_.context->add_graphics_pipeline(id(), e);
             is_graphics_ = true;
         }
+        is_refused_ = true;
+        ++refused_pipeline_state_count;
         registered_ = true;
     }
 
@@ -11998,7 +12002,7 @@ private:
     std::unique_ptr<Cold> cold_;
     std::atomic<std::uint32_t> used_ms_{0};
     std::uint8_t pending_stream_kind_ = 0;
-    bool native_source_ready_ = false, registered_ = false, unregistered_ = false, is_graphics_ = false;
+    bool native_source_ready_ = false, registered_ = false, unregistered_ = false, is_graphics_ = false, is_refused_ = false;
     bool demand_listed_ = false, probed_ = false;
 };
 
@@ -15540,6 +15544,16 @@ public:
         }
         const auto bs = state_.bindless ? state_.bindless->stats() : leonida::MetalBindless::Stats{};
         add("hash-table tombstones", (long long)bs.tombstones_live);
+        add("psos live", (long long)live_pipeline_state_count.load(std::memory_order_relaxed));
+        add("psos refused", (long long)refused_pipeline_state_count.load(std::memory_order_relaxed));
+        {
+            std::unique_lock lock(native_pipeline_mutex_, std::try_to_lock);
+            add("native pso cache", lock.owns_lock() ? (long long)native_pipelines_.size() : -1);
+        }
+        {
+            std::unique_lock lock(verified_program_mutex_, std::try_to_lock);
+            add("verified progs", lock.owns_lock() ? (long long)verified_programs_.size() : -1);
+        }
         std::fprintf(stderr, "[rt] gpu-memory sizes t=%.0fs: %s\n", seconds, text.c_str());
     }
 

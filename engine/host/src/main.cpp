@@ -1581,7 +1581,9 @@ extern "C" int gta6rt_ios_launch(const char* exe_path, const char* package_dir, 
     ios_set_env("LEONIDA_CONSOLE_VSHARP_MEMO", "0");
     // Keep slot-133 host-buffer import on (default): disabling it forced the 174 MiB buffer onto the shadow path,
     // which exceeded the 96 MiB GPU arena and exhausted free shader-VA slots (E_OUTOFMEMORY -> game breakpoint 0x1419f4f58).
-    ios_set_env("LEONIDA_FSDRAW_POKE_CB", "1");
+    // Disable POKE_CB now that Build F proved PS_BlitColour -> CAMetalLayer renders (orange screen);
+    // keep it off so real menu frames are visible without being overwritten.
+    ios_set_env("LEONIDA_FSDRAW_POKE_CB", "0");
     ios_set_env("LEONIDA_LOCAL_DIAGNOSTICS", "1");
     // Defer slot-70 streamed title textures, drop 2 top mips on >=256x256 software-decoded BC textures (~16x RAM vs full RGBA8),
     // and cap title-texture backing at 48 MiB on 4 GiB iOS to survive slot-76/render-target creation spike past t=78s.

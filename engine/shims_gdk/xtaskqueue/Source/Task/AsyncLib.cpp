@@ -5,6 +5,7 @@
 #include "XTaskQueuePriv.h"
 #include "SpinLock.h"
 
+extern "C" bool XTaskQueueTryInvokeGuest1Ret(uint64_t target, uint64_t a1, uint64_t* out_ret);
 extern "C" bool XTaskQueueTryInvokeGuest2Ret(uint64_t target, uint64_t a1, uint64_t a2, uint64_t* out_ret);
 
 static inline HRESULT InvokeAsyncProvider(XAsyncProvider* provider, XAsyncOp op, const XAsyncProviderData* data) noexcept
@@ -840,7 +841,17 @@ STDAPI XAsyncRun(
             case XAsyncOp::DoWork:
                 {
                     XAsyncWork* work = reinterpret_cast<XAsyncWork*>(data->context);
-                    HRESULT hr = work(data->async);
+                    uint64_t ret = 0;
+                    const uint64_t target = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(work));
+                    HRESULT hr = S_OK;
+                    if (XTaskQueueTryInvokeGuest1Ret(target, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(data->async)), &ret))
+                    {
+                        hr = static_cast<HRESULT>(static_cast<uint32_t>(ret));
+                    }
+                    else
+                    {
+                        hr = work(data->async);
+                    }
                     XAsyncComplete(data->async, hr, 0);
                 }
                 break;

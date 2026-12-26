@@ -326,6 +326,28 @@ extern "C" bool XTaskQueueTryInvokeGuest1(uint64_t target, uint64_t a1) {
     return false;
 }
 
+extern "C" bool XTaskQueueTryInvokeGuest1Ret(uint64_t target, uint64_t a1, uint64_t* out_ret) {
+    const bool is_guest = g_xtq_is_guest && g_xtq_is_guest(target);
+    const bool in_exe_range = (target >= 0x140000000ULL && target < 0x14c000000ULL);
+    if (is_guest || in_exe_range) {
+        if (!is_guest || !g_xtq_call_guest4) {
+            static std::atomic<int> s_logs{0};
+            if (s_logs.fetch_add(1, std::memory_order_relaxed) < 8)
+                std::fprintf(stderr, "[xtq] invoke1ret target=0x%llx is_guest=%d has_fn=%d has_call=%d\n",
+                             static_cast<unsigned long long>(target), is_guest ? 1 : 0,
+                             g_xtq_is_guest ? 1 : 0, g_xtq_call_guest4 ? 1 : 0);
+        }
+        if (g_xtq_call_guest4) {
+            const uint64_t r = g_xtq_call_guest4(target, a1, 0, 0, 0);
+            if (out_ret) *out_ret = r;
+        } else if (out_ret) {
+            *out_ret = 0;
+        }
+        return true;
+    }
+    return false;
+}
+
 extern "C" bool XTaskQueueTryInvokeGuest2Ret(uint64_t target, uint64_t a1, uint64_t a2, uint64_t* out_ret) {
     const bool is_guest = g_xtq_is_guest && g_xtq_is_guest(target);
     const bool in_exe_range = (target >= 0x140000000ULL && target < 0x14c000000ULL);
