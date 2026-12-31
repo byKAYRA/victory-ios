@@ -8,6 +8,8 @@ Experimental iOS (ARM64 / Metal) port and bring-up project targeting an Xbox Ser
 
 This repository contains no copyrighted game files or translated shaders. All builds use `GameAssets=0`.
 
+README is'nt updated!!!!!!
+ 
 ## Steps Completed
 
 1. Initial iOS bring-up and hardware probe
