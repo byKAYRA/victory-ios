@@ -708,6 +708,22 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         return nil
     }
 
+    private func invalidateLanCacheBitmap(rel: String, runDir: URL) {
+        var h: UInt64 = 14695981039346656037
+        for b in rel.utf8 {
+            let low = (b >= 65 && b <= 90) ? (b + 32) : b
+            h ^= UInt64(low)
+            h &*= 1099511628211
+        }
+        let bmUrl = runDir
+            .appendingPathComponent("lan_cache", isDirectory: true)
+            .appendingPathComponent(String(format: "%016llx.bm", h), isDirectory: false)
+        if FileManager.default.fileExists(atPath: bmUrl.path) {
+            try? FileManager.default.removeItem(at: bmUrl)
+            self.bootTrace("rpfstub invalidated lan_cache bitmap: \(bmUrl.lastPathComponent) for \(rel)")
+        }
+    }
+
     private func startEngineWithJIT() {
         bootTrace("startEngineWithJIT: entered")
         engineRunning = true
@@ -861,6 +877,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                         continue
                     }
                     try? fm.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    self.invalidateLanCacheBitmap(rel: rel, runDir: runDir)
                     let fd = Darwin.open(dstUrl.path, O_RDWR | O_CREAT | O_TRUNC, 0o644)
                     guard fd >= 0 else {
                         failed += 1
