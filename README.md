@@ -8,7 +8,7 @@ Experimental iOS (ARM64 / Metal) port and bring-up project targeting an Xbox Ser
 
 This repository contains no copyrighted game files or translated shaders. All builds use `GameAssets=0`.
 
-> **Project status: paused, not playable.** I am no longer actively working on this. Forks are welcome under GPL-3.0-or-later.
+> **Project status: paused, not playable.** I am no longer actively working on this. I'm leaving it public in case someone wants to learn from it or take it further. Forks are welcome under GPL-3.0-or-later.
  
 ## Steps Completed
 
@@ -41,7 +41,7 @@ This repository contains no copyrighted game files or translated shaders. All bu
 
 6. Virtual address space and RAM reductions
    - Disabled FEXCore L2 lookup cache and capped L1 lookup cache to 2 MiB per thread on iOS.
-   - Kept JIT pools in low virtual address space (64 MiB + reserved slots) and turned off TSO for JIT stability.
+   - Kept JIT pools in low virtual address space (16 MiB initial, 32 MiB max, plus reserved slots) and turned off TSO for JIT stability.
    - Enabled `prepare_on_bind` PSO deferral, lazy `PipelineState::Cold`, and trimmed refused PSO records.
    - Disabled the artificial footprint cap self-exit and wired real Metal GPU memory reporting/release.
    - Capped console descriptor heap guard padding (`LEONIDA_HEAP_GUARD_MB=4`) and GPU arena (`LEONIDA_ARENA_MB=96`).
@@ -57,9 +57,25 @@ This repository contains no copyrighted game files or translated shaders. All bu
 ## Current Status
 
 The game is not playable: the screen stays black.
+
 - Furthest documented run (commit `eedc4ea` with an expanded local shader set): reached the `landing` stage after about 31 s with no Jetsam kill, but only blit draws were issued. Memory was still critical (footprint 2239 MiB).
 - The next build disabled slot-133 import and crashed with `E_OUTOFMEMORY`; reverted in `007de7e`.
 - Later builds (through K) have no recorded device results.
+
+## Recent Changes (builds C-K, not verified on device)
+
+- Slot-133: import re-enabled, host windows deduplicated, lazy residency.
+- Memory: smaller iOS JIT pools, deferred committed render targets, deduplicated PSO stream records.
+- Stability: hardened XTaskQueue guest dispatch, thunked guest XAsyncWork, Sleep(0) backoff.
+- Diagnostics: fence mirror logs, PSO cache counters, thread dumps and guest stack traces on stalls.
+
+## Where to Pick Up
+
+- Build the latest commit and record a fresh baseline log.
+- Find out why only blit draws are issued after the `landing` stage.
+- Reduce memory use; slot-133 windows were the largest item (~393 MiB) in the furthest documented run.
+- Fix the stale LAN cache bitmap: recreating a stub file does not delete `run/lan_cache/*.bm`.
+- See `docs/` for working notes.
 
 ## Build
 
@@ -72,18 +88,18 @@ This project builds on code, libraries, and design references from the following
 - Leonida (`GPL-3.0-or-later`) - D3D12 translation layer, Xbox shims, and portable runtime components under `engine/d3d12_vulkan`, `engine/d3d12_metal`, `engine/portable`, and `engine/shims_gdk`.
 - VIctory and the `cool_fox` fork (`GPL-3.0-or-later`) - rect-list/format conversion logic ported in `engine/metal` and XMA audio behavior notes referenced in `engine/media`.
 - FEX-Emu (`MIT`) - x86-64 to ARM64 JIT core under `engine/third_party/fex`.
-- [Madeira](https://github.com/camhoc/Madeira) (`GPL-3.0-or-later` with `Madeira Converter Exception`, see `ios/MadeiraJITHelper/LICENSE-EXCEPTION.md`) and [StikJIT](https://github.com/StikDebug/StikJIT) (`MPL-2.0`, see `ios/Frameworks/StikJIT-LICENSE.txt`) - built-in iOS JIT helper integration (`MadeiraJITHelper`, `madeira-jit.js`, `StikJIT.xcframework`).
+- Madeira (`camhoc/Madeira`) and StikJIT - built-in iOS JIT helper integration (`MadeiraJITHelper`, `madeira-jit.js`, `StikJIT.xcframework`).
 - [omonkeyz/xbox-emulator](https://github.com/omonkeyz/xbox-emulator) (`LGPL-2.1-or-later`) - Rust `xma` decoder crate under `engine/xma/third_party/xma`, based on FFmpeg's `libavcodec/wmaprodec.c`.
 - Microsoft DirectX-Headers and xtaskqueue (`MIT`) - under `engine/third_party/DirectX-Headers` and `engine/shims_gdk/xtaskqueue`.
 - Khronos Vulkan-Headers (`Apache-2.0`) - under `engine/third_party/Vulkan-Headers`.
 - Xenia (`BSD-3-Clause`, reference only) - consulted for XMA context semantics in `engine/xma`.
 
+## Legal
+
+No game files are included. This project is not affiliated with or endorsed by any game publisher or platform owner.
+
 ## License
 
 Licensed under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
 
-Third-party components under `engine/` and `ios/` retain their respective licenses as noted in their directories.
-
-## Legal
-
-No game files are included. This project is not affiliated with or endorsed by any game publisher or platform owner.
+Third-party components under `engine/` retain their respective licenses as noted in their directories.
