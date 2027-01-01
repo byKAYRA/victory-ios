@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import http.server
 import json
 import os
@@ -67,6 +68,15 @@ def build_manifest(root: Path) -> dict:
                     if len(hdr) == 24 and hdr[:8] == b"VVFS0001":
                         entry["orig_size"] = int.from_bytes(hdr[16:24], "little")
                         entry["hdr_hex"] = hdr.hex()
+                except OSError:
+                    pass
+            else:
+                try:
+                    h = hashlib.sha256()
+                    with fp.open("rb") as f:
+                        while chunk := f.read(65536):
+                            h.update(chunk)
+                    entry["sha256"] = h.hexdigest()
                 except OSError:
                     pass
             files.append(entry)

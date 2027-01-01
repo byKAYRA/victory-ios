@@ -3,6 +3,7 @@ import AVFoundation
 import QuartzCore
 import UniformTypeIdentifiers
 import Darwin
+import CryptoKit
 
 final class MetalHostView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
@@ -336,6 +337,19 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         let size: UInt64
         let orig_size: UInt64?
         let hdr_hex: String?
+        let sha256: String?
+    }
+
+    private func fileSHA256Hex(at url: URL) -> String? {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? fh.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = (try? fh.read(upToCount: 65536)) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private static let urlSegmentAllowed: CharacterSet = {
@@ -510,9 +524,17 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                 } else {
                     dstUrl = gameDir.appendingPathComponent(item.path)
                     if self.fileSize(at: dstUrl) == item.size {
-                        skipped += 1
-                        doneBytes += item.size
-                        continue
+                        if let wantHash = item.sha256 {
+                            if self.fileSHA256Hex(at: dstUrl) == wantHash {
+                                skipped += 1
+                                doneBytes += item.size
+                                continue
+                            }
+                        } else {
+                            skipped += 1
+                            doneBytes += item.size
+                            continue
+                        }
                     }
                     try? fm.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
                 }
