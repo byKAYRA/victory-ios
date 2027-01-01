@@ -2,12 +2,13 @@
 """Read-only LAN HTTP/1.1 server for VictoryiOS.
 
 Serves:
-  - GET /manifest.json     incremental manifest of --dir (default D:\\6_ios_menu)
+  - GET /manifest.json     incremental manifest of --dir
   - GET /<rel>             files inside --dir (Wi-Fi Sync)
-  - HEAD /raw/<rel>        existence & original size inside --raw-dir (default D:\\6\\GTA6.Xbox.v1.0.2.1)
+  - HEAD /raw/<rel>        existence & original size inside --raw-dir (optional)
   - GET /raw/<rel>         byte-range reads (HTTP 206) for sparse RPF/TTPF stubs
 
-Never uploads anything to the internet. Strictly read-only on your local LAN.
+Never uploads anything to the internet. Strictly read-only, unauthenticated:
+binds to 127.0.0.1 by default; use --host only on a trusted local network.
 """
 from __future__ import annotations
 
@@ -281,9 +282,16 @@ class SyncHandler(http.server.SimpleHTTPRequestHandler):
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Serve D:\\6_ios_menu and raw range reads over local Wi-Fi.")
-    ap.add_argument("--dir", type=Path, default=Path(r"D:\6_ios_menu"))
-    ap.add_argument("--raw-dir", type=Path, default=Path(r"D:\6\GTA6.Xbox.v1.0.2.1"))
+    ap = argparse.ArgumentParser(
+        description="Serve an iOS sync directory and optional raw range reads over HTTP."
+    )
+    ap.add_argument("--dir", type=Path, required=True, help="Directory of prepared iOS files to serve")
+    ap.add_argument("--raw-dir", type=Path, default=None, help="Optional source game directory for /raw/<rel> range reads")
+    ap.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind address (default: 127.0.0.1). Pass 0.0.0.0 or a LAN IP ONLY on a trusted network; no authentication is performed.",
+    )
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
     root = args.dir.resolve()
@@ -291,13 +299,24 @@ def main() -> int:
         raise SystemExit(f"Folder not found: {root}")
     raw_store = RawStore(args.raw_dir, root / "lan_range_trace.log")
     handler = functools.partial(SyncHandler, root_dir=root, raw_store=raw_store)
-    server = http.server.ThreadingHTTPServer(("0.0.0.0", args.port), handler)
+    server = http.server.ThreadingHTTPServer((args.host, args.port), handler)
     manifest = build_manifest(root)
     total_mb = sum(f["size"] for f in manifest["files"]) / (1024 * 1024)
     print(f"Serving {root} ({len(manifest['files'])} files, {total_mb:.1f} MiB)")
     print(f"Raw range store: {raw_store.root if raw_store.root else 'DISABLED'}")
-    for ip in local_ips():
-        print(f"  VictoryiOS Sync URL: http://{ip}:{args.port}")
+    if args.host == "127.0.0.1" or args.host == "localhost":
+        print(f"Bound to {args.host}:{args.port} (local-only). Pass --host 0.0.0.0 on a trusted network for Wi-Fi Sync.")
+    else:
+        print(
+            f"WARNING: Unauthenticated file server bound to {args.host}:{args.port}. "
+            "Use ONLY on a trusted local network!",
+            flush=True,
+        )
+        if args.host == "0.0.0.0":
+            for ip in local_ips():
+                print(f"  VictoryiOS Sync URL: http://{ip}:{args.port}")
+        else:
+            print(f"  VictoryiOS Sync URL: http://{args.host}:{args.port}")
     print("Press Ctrl+C to stop.", flush=True)
     try:
         server.serve_forever()

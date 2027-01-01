@@ -347,7 +347,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     @objc private func promptWifiSync() {
         guard !engineRunning && !syncing else { return }
         let defaults = UserDefaults.standard
-        let saved = defaults.string(forKey: "victory_sync_url") ?? "http://192.168.1.106:8765"
+        let saved = defaults.string(forKey: "victory_sync_url") ?? ""
         let alert = UIAlertController(
             title: "Wi-Fi Sync",
             message: "Bilgisayarda python tools/lan_serve.py çalışıyor olmalı. Yerel URL girin:",
@@ -355,7 +355,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         )
         alert.addTextField { tf in
             tf.text = saved
-            tf.placeholder = "http://192.168.1.106:8765"
+            tf.placeholder = "http://<pc-ip>:8765"
             tf.keyboardType = .URL
             tf.autocorrectionType = .no
             tf.autocapitalizationType = .none
@@ -367,7 +367,9 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             while trimmed.hasSuffix("/") { trimmed.removeLast() }
             guard !trimmed.isEmpty, let baseURL = URL(string: trimmed),
                   let scheme = baseURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-                self.peText = "\n  Geçersiz URL: \(raw)"
+                self.peText = trimmed.isEmpty
+                    ? "\n  Wi-Fi Sync adresi boş; lütfen http://<pc-ip>:8765 girin."
+                    : "\n  Geçersiz URL: \(raw)"
                 self.refreshLabel()
                 return
             }
@@ -903,9 +905,14 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             let lanStubsUrl = runDir.appendingPathComponent("lan_stubs.tsv")
             let lanStubsBody = lanStubLines.joined(separator: "\n") + (lanStubLines.isEmpty ? "" : "\n")
             try? lanStubsBody.write(to: lanStubsUrl, atomically: true, encoding: .utf8)
-            let lanUrl = UserDefaults.standard.string(forKey: "victory_sync_url") ?? "http://192.168.1.106:8765"
-            setenv("GTA6RT_LAN_URL", lanUrl, 1)
-            self.bootTrace("lan_range configured: stubs=\(lanStubLines.count) url=\(lanUrl)")
+            if let lanUrl = UserDefaults.standard.string(forKey: "victory_sync_url")?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !lanUrl.isEmpty {
+                setenv("GTA6RT_LAN_URL", lanUrl, 1)
+                self.bootTrace("lan_range configured: stubs=\(lanStubLines.count) url=\(lanUrl)")
+            } else {
+                unsetenv("GTA6RT_LAN_URL")
+                self.bootTrace("lan_range skipped: no victory_sync_url configured (stubs=\(lanStubLines.count))")
+            }
 
             let exeUrl = gameDir.appendingPathComponent("game_scarlett_master.exe")
             let exeExists = fm.fileExists(atPath: exeUrl.path)

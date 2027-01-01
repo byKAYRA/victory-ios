@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Aggressive Menu-Only Shrinker for D:\\6\\GTA6.Xbox.v1.0.2.1 -> D:\\6_ios_menu.
+Aggressive Menu-Only Shrinker for iOS menu dataset.
 
-Reads D:\\6\\GTA6.Xbox.v1.0.2.1 strictly read-only and produces VVFS0001 packs
+Reads the source game directory strictly read-only and produces VVFS0001 packs
 with zero-chunk elision (comp_size=0) and movies.rpf payload elision so the
 entire iOS menu-boot dataset fits comfortably on a 4 GB RAM iPhone 13.
 """
@@ -18,7 +18,7 @@ VVFS_MAGIC = b"VVFS0001"
 ALGO_ZLIB = 1
 CHUNK_SIZE = 65536
 
-# Menu-boot required files relative to D:\6\GTA6.Xbox.v1.0.2.1.
+# Menu-boot required files relative to the source game directory.
 # Excludes world-only archives: levels.rpf (70.9 GiB), audio.rpf (26.6 GiB),
 # story000.rpf (19.1 GiB), core_bvh4.rpf (7.9 GiB), navmeshes.rpf (6.25 GiB),
 # packs.rpf (4.5 GiB), anim.rpf (4.1 GiB), and data/ttdb/*.ttpf (57.1 GiB).
@@ -117,9 +117,9 @@ def pack_vvfs(src_path: Path, dst_path: Path, elide_movies: bool = False) -> tup
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Shrink D:\\6 GTA6 Xbox dump for iOS menu boot.")
-    parser.add_argument("--src", type=Path, default=Path(r"D:\6\GTA6.Xbox.v1.0.2.1"))
-    parser.add_argument("--dst", type=Path, default=Path(r"D:\6_ios_menu"))
+    parser = argparse.ArgumentParser(description="Shrink game files for iOS menu boot.")
+    parser.add_argument("--src", type=Path, required=True, help="Source game directory (read-only)")
+    parser.add_argument("--dst", type=Path, required=True, help="Output directory for iOS menu dataset")
     args = parser.parse_args()
 
     if not args.src.is_dir():
