@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only chunked VFS packer for D:\\6\\GTA6.Xbox.v1.0.2.1 -> iOS (.vvfs).
+"""Read-only chunked VFS packer for source game files -> iOS (.vvfs).
 
 Format (little-endian):
   magic:      8 bytes  b"VVFS0001"
@@ -11,7 +11,7 @@ Format (little-endian):
   payload:    concatenated chunk blobs (stored raw if compressed >= raw)
 
 Usage:
-  python tools/pack_vfs.py --src "D:\\6\\GTA6.Xbox.v1.0.2.1" --out "D:\\6_ios_menu" --profile menu
+  python tools/pack_vfs.py --src /path/to/game --out /path/to/ios_out --profile menu
 """
 
 from __future__ import annotations
@@ -84,8 +84,8 @@ def pack_file(src: Path, dst: Path, level: int = 6) -> tuple[int, int]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Pack D:\\6 game files into random-access .vvfs chunks")
-    ap.add_argument("--src", required=True, help="Source game folder (read-only, e.g. D:\\6\\GTA6.Xbox.v1.0.2.1)")
+    ap = argparse.ArgumentParser(description="Pack game files into random-access .vvfs chunks")
+    ap.add_argument("--src", required=True, help="Source game folder (read-only)")
     ap.add_argument("--out", required=True, help="Output folder for packed .vvfs files")
     ap.add_argument("--profile", choices=["menu", "full"], default="menu")
     ap.add_argument("--level", type=int, default=6, help="zlib compression level (1-9)")

@@ -8,7 +8,7 @@ Experimental iOS (ARM64 / Metal) port and bring-up project targeting an Xbox Ser
 
 This repository contains no copyrighted game files or translated shaders. All builds use `GameAssets=0`.
 
-README is'nt updated!!!!!!
+> **Project status: paused, not playable.** I am no longer actively working on this. Forks are welcome under GPL-3.0-or-later.
  
 ## Steps Completed
 
@@ -56,13 +56,10 @@ README is'nt updated!!!!!!
 
 ## Current Status
 
-Latest tested commit: `90fbd9f` (previously `bb062cf`).
-
-- Boots into `game state 2`, connects `iOS Touch Gamepad`, loads shaders (`5033` metallibs / `5221` translated shaders), syncs LAN files (`5925/5925`), passes `XUser`, opens `.ttpf` archives, loads `amd_fidelityfx_upscaler_xbox.dll`, and reaches Xbox `slot 76`.
-- Built-in JIT prepares cleanly (`CS_DEBUGGED` set) with no detach during initial boot.
-- `ShadowPages::extend` deadlock is resolved (`35` title windows, `0` stalls).
-- `title copies` sits around `49 MiB`, `DefaultMallocZone` around `359 MiB`.
-- Still reaches a black screen (`12` presents, `PS_BlitColour`, `3` pipelines created) and exits around `+13s` under iOS memory pressure (`footprint 2137-2141 MiB`, `gpu 753-774 MiB`, `wired 1606-1630 MiB`), largely due to eager `render targets` (`285 MiB`), `slot-133 GPU-written` (`157 MiB`), and `imported title pages` (`293 MiB`) allocations.
+The game is not playable: the screen stays black.
+- Furthest documented run (commit `eedc4ea` with an expanded local shader set): reached the `landing` stage after about 31 s with no Jetsam kill, but only blit draws were issued. Memory was still critical (footprint 2239 MiB).
+- The next build disabled slot-133 import and crashed with `E_OUTOFMEMORY`; reverted in `007de7e`.
+- Later builds (through K) have no recorded device results.
 
 ## Build
 
@@ -75,7 +72,7 @@ This project builds on code, libraries, and design references from the following
 - Leonida (`GPL-3.0-or-later`) - D3D12 translation layer, Xbox shims, and portable runtime components under `engine/d3d12_vulkan`, `engine/d3d12_metal`, `engine/portable`, and `engine/shims_gdk`.
 - VIctory and the `cool_fox` fork (`GPL-3.0-or-later`) - rect-list/format conversion logic ported in `engine/metal` and XMA audio behavior notes referenced in `engine/media`.
 - FEX-Emu (`MIT`) - x86-64 to ARM64 JIT core under `engine/third_party/fex`.
-- Madeira (`camhoc/Madeira`) and StikJIT - built-in iOS JIT helper integration (`MadeiraJITHelper`, `madeira-jit.js`, `StikJIT.xcframework`).
+- [Madeira](https://github.com/camhoc/Madeira) (`GPL-3.0-or-later` with `Madeira Converter Exception`, see `ios/MadeiraJITHelper/LICENSE-EXCEPTION.md`) and [StikJIT](https://github.com/StikDebug/StikJIT) (`MPL-2.0`, see `ios/Frameworks/StikJIT-LICENSE.txt`) - built-in iOS JIT helper integration (`MadeiraJITHelper`, `madeira-jit.js`, `StikJIT.xcframework`).
 - [omonkeyz/xbox-emulator](https://github.com/omonkeyz/xbox-emulator) (`LGPL-2.1-or-later`) - Rust `xma` decoder crate under `engine/xma/third_party/xma`, based on FFmpeg's `libavcodec/wmaprodec.c`.
 - Microsoft DirectX-Headers and xtaskqueue (`MIT`) - under `engine/third_party/DirectX-Headers` and `engine/shims_gdk/xtaskqueue`.
 - Khronos Vulkan-Headers (`Apache-2.0`) - under `engine/third_party/Vulkan-Headers`.
@@ -85,4 +82,8 @@ This project builds on code, libraries, and design references from the following
 
 Licensed under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
 
-Third-party components under `engine/` retain their respective licenses as noted in their directories.
+Third-party components under `engine/` and `ios/` retain their respective licenses as noted in their directories.
+
+## Legal
+
+No game files are included. This project is not affiliated with or endorsed by any game publisher or platform owner.

@@ -3,6 +3,7 @@ import AVFoundation
 import QuartzCore
 import UniformTypeIdentifiers
 import Darwin
+import CryptoKit
 
 final class MetalHostView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
@@ -336,6 +337,19 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         let size: UInt64
         let orig_size: UInt64?
         let hdr_hex: String?
+        let sha256: String?
+    }
+
+    private func fileSHA256Hex(at url: URL) -> String? {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? fh.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = (try? fh.read(upToCount: 65536)) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private static let urlSegmentAllowed: CharacterSet = {
@@ -347,7 +361,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
     @objc private func promptWifiSync() {
         guard !engineRunning && !syncing else { return }
         let defaults = UserDefaults.standard
-        let saved = defaults.string(forKey: "victory_sync_url") ?? "http://192.168.1.106:8765"
+        let saved = defaults.string(forKey: "victory_sync_url") ?? ""
         let alert = UIAlertController(
             title: "Wi-Fi Sync",
             message: "Bilgisayarda python tools/lan_serve.py çalışıyor olmalı. Yerel URL girin:",
@@ -355,7 +369,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         )
         alert.addTextField { tf in
             tf.text = saved
-            tf.placeholder = "http://192.168.1.106:8765"
+            tf.placeholder = "http://<pc-ip>:8765"
             tf.keyboardType = .URL
             tf.autocorrectionType = .no
             tf.autocapitalizationType = .none
@@ -367,7 +381,9 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             while trimmed.hasSuffix("/") { trimmed.removeLast() }
             guard !trimmed.isEmpty, let baseURL = URL(string: trimmed),
                   let scheme = baseURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-                self.peText = "\n  Geçersiz URL: \(raw)"
+                self.peText = trimmed.isEmpty
+                    ? "\n  Wi-Fi Sync adresi boş; lütfen http://<pc-ip>:8765 girin."
+                    : "\n  Geçersiz URL: \(raw)"
                 self.refreshLabel()
                 return
             }
@@ -508,9 +524,17 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                 } else {
                     dstUrl = gameDir.appendingPathComponent(item.path)
                     if self.fileSize(at: dstUrl) == item.size {
-                        skipped += 1
-                        doneBytes += item.size
-                        continue
+                        if let wantHash = item.sha256 {
+                            if self.fileSHA256Hex(at: dstUrl) == wantHash {
+                                skipped += 1
+                                doneBytes += item.size
+                                continue
+                            }
+                        } else {
+                            skipped += 1
+                            doneBytes += item.size
+                            continue
+                        }
                     }
                     try? fm.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
                 }
@@ -706,6 +730,22 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
         return nil
     }
 
+    private func invalidateLanCacheBitmap(rel: String, runDir: URL) {
+        var h: UInt64 = 14695981039346656037
+        for b in rel.utf8 {
+            let low = (b >= 65 && b <= 90) ? (b + 32) : b
+            h ^= UInt64(low)
+            h &*= 1099511628211
+        }
+        let bmUrl = runDir
+            .appendingPathComponent("lan_cache", isDirectory: true)
+            .appendingPathComponent(String(format: "%016llx.bm", h), isDirectory: false)
+        if FileManager.default.fileExists(atPath: bmUrl.path) {
+            try? FileManager.default.removeItem(at: bmUrl)
+            self.bootTrace("rpfstub invalidated lan_cache bitmap: \(bmUrl.lastPathComponent) for \(rel)")
+        }
+    }
+
     private func startEngineWithJIT() {
         bootTrace("startEngineWithJIT: entered")
         engineRunning = true
@@ -859,6 +899,7 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
                         continue
                     }
                     try? fm.createDirectory(at: dstUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    self.invalidateLanCacheBitmap(rel: rel, runDir: runDir)
                     let fd = Darwin.open(dstUrl.path, O_RDWR | O_CREAT | O_TRUNC, 0o644)
                     guard fd >= 0 else {
                         failed += 1
@@ -903,9 +944,14 @@ final class ViewController: UIViewController, UIDocumentPickerDelegate {
             let lanStubsUrl = runDir.appendingPathComponent("lan_stubs.tsv")
             let lanStubsBody = lanStubLines.joined(separator: "\n") + (lanStubLines.isEmpty ? "" : "\n")
             try? lanStubsBody.write(to: lanStubsUrl, atomically: true, encoding: .utf8)
-            let lanUrl = UserDefaults.standard.string(forKey: "victory_sync_url") ?? "http://192.168.1.106:8765"
-            setenv("GTA6RT_LAN_URL", lanUrl, 1)
-            self.bootTrace("lan_range configured: stubs=\(lanStubLines.count) url=\(lanUrl)")
+            if let lanUrl = UserDefaults.standard.string(forKey: "victory_sync_url")?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !lanUrl.isEmpty {
+                setenv("GTA6RT_LAN_URL", lanUrl, 1)
+                self.bootTrace("lan_range configured: stubs=\(lanStubLines.count) url=\(lanUrl)")
+            } else {
+                unsetenv("GTA6RT_LAN_URL")
+                self.bootTrace("lan_range skipped: no victory_sync_url configured (stubs=\(lanStubLines.count))")
+            }
 
             let exeUrl = gameDir.appendingPathComponent("game_scarlett_master.exe")
             let exeExists = fm.fileExists(atPath: exeUrl.path)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Create tiny sparse RPF9 TOC-stub packs (.rpftoc) for missing world/audio/anim RPFs.
 
-Reads D:\\6\\GTA6.Xbox.v1.0.2.1 strictly read-only. Writes <dst>/rpf_stubs/<rel>.rpftoc
+Reads the source game directory strictly read-only. Writes <dst>/rpf_stubs/<rel>.rpftoc
 containing:
   magic       8 bytes  b"RPFSTUB1"
   orig_size   u64 LE   exact original archive size (expanded sparsely via ftruncate on iOS)
@@ -29,8 +29,8 @@ def align_up(n: int, a: int) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--src", type=Path, default=Path(r"D:\6\GTA6.Xbox.v1.0.2.1"))
-    ap.add_argument("--dst", type=Path, default=Path(r"D:\6_ios_menu"))
+    ap.add_argument("--src", type=Path, required=True, help="Source game directory (read-only)")
+    ap.add_argument("--dst", type=Path, required=True, help="Output directory for iOS dataset")
     args = ap.parse_args()
 
     src_root = args.src.resolve()

@@ -7,7 +7,7 @@
 namespace rt::lan_range {
 
 // Initializes on first call from env vars:
-//   GTA6RT_LAN_URL        e.g. "http://192.168.1.106:8765"
+//   GTA6RT_LAN_URL        e.g. "http://<pc-ip>:8765"
 //   GTA6RT_LAN_GAME_DIR   e.g. "<Documents>/game"
 //   GTA6RT_LAN_CACHE_DIR  e.g. "<Documents>/run/lan_cache"
 //   GTA6RT_LAN_STUBS      e.g. "<Documents>/run/lan_stubs.tsv"

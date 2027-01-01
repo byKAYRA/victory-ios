@@ -2,7 +2,7 @@
 """Offline Windows/macOS shader pack builder for VictoryiOS (no LLVM/WSL required).
 
 Reads carved DXBCs (from shaders.rpf) and optional embedded DXBCs (from
-game_scarlett_master.exe), strictly read-only against D:\\6, and produces:
+game_scarlett_master.exe), strictly read-only against source game files, and produces:
   <out>/manifest.tsv          (Catalog v3, root=., references cas/<k[:2]>/<k>.metallib)
   <out>/spirv/index.json      (ShaderLibrary FSSM index for main shaders)
   <out>/spirv/exe/index.json  (ShaderLibrary FSSM index for exe-embedded shaders)
@@ -349,7 +349,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dxbc-dir", type=Path, required=True, help="Directory with carved *.dxbc files from shaders.rpf")
     ap.add_argument("--exe", type=Path, default=None, help="Optional game_scarlett_master.exe (read-only) for inline DXBCs")
-    ap.add_argument("--out", type=Path, default=Path(r"D:\6_ios_menu\shaders"))
+    ap.add_argument("--out", type=Path, required=True, help="Output directory for built iOS shader pack")
     ap.add_argument("--work", type=Path, required=True, help="Scratch workspace outside the git repo")
     ap.add_argument("--translator-tools", type=Path, required=True)
     ap.add_argument("--shaderc-tools", type=Path, required=True)

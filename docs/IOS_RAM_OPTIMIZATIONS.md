@@ -218,7 +218,7 @@
 
 - **Açıklama:** FEXCore, x86-64 → ARM64 JIT çeviri sırasında hem kod önbelleği (`CodeBuffer`) hem de ara IR / lookup verisi tüketir. iOS tarafında `DISABLEL2CACHE=1` + `MAX_L1_ENTRIES=128K` (272 MiB/thread → 2 MiB/thread) ve `MULTIBLOCK=0` zaten uygulandı. Bir sonraki adım, `CodeBuffer` büyümesine üst sınır/eviction koymak ve mümkünse disk tabanlı `FOZ` / ön-derleme önbelleği ile soğuk açılıştaki çeviri RAM tepelerini düşürmektir.
 - **Kanıt:**
-  - `AGENT_A_NOTES.md:23-25`: `1beb33a` ile `LookupCache` `272 MiB/thread → 2 MiB/thread` indirildi.
+  - Commit `1beb33a` ile `LookupCache` `272 MiB/thread → 2 MiB/thread` indirildi.
   - `engine/host/src/main.cpp:1607`: `GTA6RT_FEX_MULTIBLOCK=0` zaten açık.
   - GitHub / FEXCore dokümantasyonu: `FOZ` / `CacheObjectCode` disk önbelleği bellek tepesini düşürüp tekrar açılışları hızlandırır, ancak eski sürüm/binary eşleşmezliğinde stale cache riski taşır.
 - **Uygulama Yolu:**
@@ -237,11 +237,11 @@
   - `engine/d3d12_metal/STATUS.md:31-46`: `fmix32` rebuild `2,325 / 2,325` ok, `0 / 150,000` probetest hatası.
   - `engine/d3d12_metal/shims/d3d12_metal_device.cpp:15215-15261`: `GTA6RT_METAL_TITLE_EVICT_FRAMES` + `GTA6RT_METAL_DESC_STAMP=1` kontrolü kodda mevcut.
 - **Uygulama Yolu:**
-  1. `fmix32` + `REHASH_STAMP=1` ile shader overlay'ini iOS shader paketine üret (PC'de `D:\6_ios_menu`).
+  1. `fmix32` + `REHASH_STAMP=1` ile shader overlay'ini iOS shader paketine üret (PC'deki iOS çıkış dizininde).
   2. `GTA6RT_METAL_DESC_STAMP=1` ve `GTA6RT_METAL_TITLE_EVICT_FRAMES=120` (ör. ~2 sn) ile cihazda test et.
   3. Census çıktısındaki `"title copies evicted"` alanını takip et.
 - **Beklenen Kazanç:** `title copies` şu an `49 MiB` olduğu için menü aşamasında `15–40 MiB`; daha sonraki sayfalarda (first-run / story) çok daha büyük (`500+ MiB` ölçeğinde).
-- **Sıkıntılar / Riskler:** Özel bir `fmix32` + stamp shader rebuild gerektirir (`D:\6_ios_menu` tarafında ekstra boyut ve işlem). Henüz upstream'de bile world A/B testi yapılmamıştır (`Owed` durumunda).
+- **Sıkıntılar / Riskler:** Özel bir `fmix32` + stamp shader rebuild gerektirir (iOS çıkış paketi tarafında ekstra boyut ve işlem). Henüz upstream'de bile world A/B testi yapılmamıştır (`Owed` durumunda).
 - **Önerilen Öncelik / Durum:** **Orta / 2. faz (first-run veya menü sonrası genişleme için ideal).**
 
 ---
